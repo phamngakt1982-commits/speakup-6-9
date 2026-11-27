@@ -9,12 +9,12 @@
 // =====================================================================
 
 export const FIREBASE_CONFIG = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: ""
+  apiKey: "AIzaSyB5TC_EZnfjsw5U2HnwguTSjXCcrvvjz7M",
+  authDomain: "mspro-app-speaking-789da.firebaseapp.com",
+  projectId: "mspro-app-speaking-789da",
+  storageBucket: "mspro-app-speaking-789da.firebasestorage.app",
+  messagingSenderId: "175223551694",
+  appId: "1:175223551694:web:ebb19b5d6339ddd622829f"
 };
 
 // Email Google của giáo viên được vào trang Giáo viên (khi dùng Firebase).
