@@ -1,0 +1,9 @@
+{
+  "outputDirectory": "public",
+  "buildCommand": null,
+  "framework": null,
+  "headers": [
+    { "source": "/(.*)\.(js|css)", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] },
+    { "source": "/(.*)", "headers": [{ "key": "Permissions-Policy", "value": "microphone=(self)" }] }
+  ]
+}

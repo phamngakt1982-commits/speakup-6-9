@@ -1,0 +1,8 @@
+# Không đưa lên GitHub
+firebase-debug.log
+*.log
+_sao-luu-*/
+.firebase/
+.vercel/
+node_modules/
+.env*

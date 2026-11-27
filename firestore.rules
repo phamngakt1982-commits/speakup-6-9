@@ -1,0 +1,50 @@
+rules_version = '2';
+// Luật bảo mật cho app Speak Up 6–9.
+// SỬA email giáo viên ở hàm isTeacher() cho trùng với TEACHER_EMAILS trong public/js/config.js
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isTeacher() {
+      return signedIn() && request.auth.token.email in ['phamngakt1982@gmail.com'];
+    }
+    // Mã học sinh gắn với phiên đăng nhập ẩn danh hiện tại
+    function myStudentId() {
+      return get(/databases/$(database)/documents/sessions/$(request.auth.uid)).data.studentId;
+    }
+
+    // Cài đặt chung (khoá Gemini, mô hình): mọi người đã vào app được đọc, chỉ GV được sửa
+    match /settings/{id} {
+      allow get: if signedIn();
+      allow write: if isTeacher();
+    }
+
+    // Phiên học sinh: mỗi máy tự ghi phiên của mình
+    match /sessions/{uid} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+
+    // Học sinh: HS chỉ "lấy" được đúng bản ghi theo mã (không liệt kê cả danh sách)
+    match /students/{code} {
+      allow get: if signedIn();
+      allow list, write: if isTeacher();
+    }
+
+    match /classes/{id} {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+    }
+
+    match /assignments/{id} {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+    }
+
+    // Bài nộp: HS chỉ tạo và xem bài của chính mình; GV xem, sửa, xoá tất cả
+    match /submissions/{id} {
+      allow create: if signedIn() && request.resource.data.studentId == myStudentId();
+      allow read: if isTeacher() || (signedIn() && resource.data.studentId == myStudentId());
+      allow update, delete: if isTeacher();
+    }
+  }
+}

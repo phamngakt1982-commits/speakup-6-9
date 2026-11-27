@@ -1,0 +1,954 @@
+import { store, USE_FIREBASE } from './store.js';
+import { APP_INFO } from './config.js';
+import { TOPICS, GRADES, EXAM_TIME, EXTRA_INTRO, topicsOf, topicById, examSteps } from './topics.js';
+import { Recorder, openMic, toWav16k, mergeToWav, speak, speakAsync, stopSpeaking, playPrompt, beeps, splitSentences } from './audio.js';
+import { scoreSpeech, scoreAISpeaking, CRITERIA, CRITERIA10, band, band10 } from './scorer.js';
+
+// ------------------------------------------------------------------ tiện ích
+const $ = (s, el = document) => el.querySelector(s);
+const root = () => $('#app');
+const h = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (n) => (Math.round(Number(n || 0) * 100) / 100).toString().replace('.', ',');
+const dt = (t) => t ? new Date(t).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+const mmss = (x) => `${String(Math.floor(Math.max(0, x) / 60)).padStart(2, '0')}:${String(Math.max(0, x) % 60).padStart(2, '0')}`;
+const go = (hash) => { location.hash = hash; };
+function toast(msg, type = '') {
+  const t = document.createElement('div'); t.className = 'toast ' + type; t.textContent = msg;
+  document.body.appendChild(t); setTimeout(() => t.remove(), 3800);
+}
+const SESSION = 'speakup_session';
+const getSession = () => { try { return JSON.parse(sessionStorage.getItem(SESSION)); } catch { return null; } };
+const setSession = (s) => { try { s ? sessionStorage.setItem(SESSION, JSON.stringify(s)) : sessionStorage.removeItem(SESSION); } catch { /* bỏ qua */ } };
+// Chủ đề của bài nộp cũ không còn trong danh sách → hiển thị tạm, không làm hỏng trang
+const topicOr = (id, grade) => topicById(id) || { id, grade: Number(grade) || 6, no: '?', unit: '', icon: '❔', title: '(chủ đề cũ)', vi: '', warmup: [], points: [], extra: [], prompt: '', vocab: [], grammar: '', starter: '' };
+const KIND = { exam: '🎧 Bài thi nói', upload: '📤 Nộp video/ghi âm' };
+const kindOf = (sub) => KIND[sub.kind] || '📤 Nộp ghi âm';
+
+// Việc cần dọn khi rời trang (tắt micro, dừng đọc…)
+let cleanup = null;
+const onLeave = (fn) => { cleanup = fn; };
+
+// Điểm chính thức = điểm GV đã duyệt (nếu có), không thì điểm AI.
+function official(sub) {
+  if (sub.approved && sub.teacherScores) {
+    const total = CRITERIA.reduce((a, c) => a + Number(sub.teacherScores[c.key] || 0), 0);
+    return { scores: sub.teacherScores, total, byTeacher: true };
+  }
+  return { scores: sub.result?.scores || {}, total: sub.result?.total_2 || 0, byTeacher: false };
+}
+
+// ------------------------------------------------------------------ khung trang
+function layout(inner, { nav = publicNav(), cover = 'slim' } = {}) {
+  const s = getSession();
+  const who = s ? (s.role === 'teacher' ? '👩‍🏫 Giáo viên' : `🧑‍🎓 ${h(s.name)}<small>Lớp ${h(s.className)}</small>`) : '';
+  const here = location.hash.split('?')[0] || '#/';
+  const navHtml = nav.replace(/href="([^"]+)"/g, (m, href) => `${m}${here === href || (href !== '#/' && here.startsWith(href)) ? ' class="on"' : ''}`);
+  root().innerHTML = `
+  <aside class="side">
+    <a class="brand" href="#/"><b>${h(APP_INFO.brand)}</b><span>${h(APP_INFO.appName)}</span><small>${h(APP_INFO.tagline)}</small></a>
+    <nav>${navHtml}</nav>
+    ${s ? `<div class="who">${who}<button class="out" data-act="logout">⎋ Đăng xuất</button></div>` : ''}
+  </aside>
+  <div class="colw">
+    <header class="cover ${cover}">
+      <a href="#/" aria-label="Trang đầu"><img src="img/banner.webp" alt="${h(APP_INFO.brand)} – ${h(APP_INFO.appName)}: Luyện nói Tiếng Anh Global Success"></a>
+    </header>
+    ${USE_FIREBASE ? '' : '<div class="demo-bar">🧪 CHẾ ĐỘ THỬ: dữ liệu chỉ lưu trên máy này. Cô điền cấu hình Firebase (file js/config.js) để cả trường dùng chung.</div>'}
+    <main>${inner}</main>
+    <footer class="foot"><div class="foot-in">
+      <div class="foot-brand"><b>${h(APP_INFO.brand)} · ${h(APP_INFO.appName)}</b><span>${h(APP_INFO.schoolName)} · GV ${h(APP_INFO.teacherName)}</span></div>
+      <div class="foot-links"><span class="fl"><span class="fi">📘</span><span><small>Bám sách</small><b>Global Success 6–9</b></span></span>
+      <span class="fl"><span class="fi">🏅</span><span><small>Chấm theo</small><b>CEFR · tổng 2 điểm</b></span></span>
+      <span class="fl"><span class="fi">🤖</span><span><small>AI Speaking</small><b>Thang 10 · chuẩn bản ngữ</b></span></span></div>
+    </div></footer>
+  </div>`;
+}
+const publicNav = () => `<a href="#/">🏠 Trang chủ</a><a href="#/s/login">🧑‍🎓 Học sinh</a><a href="#/t/login">👩‍🏫 Giáo viên</a>`;
+const studentNav = () => `<a href="#/s/home">📚 12 Unit luyện nói</a><a href="#/s/scores">📊 HS xem điểm</a>`;
+const teacherNav = () => `<a href="#/t/scores">📋 GV xem điểm</a><a href="#/t/assign">📌 Giao bài</a><a href="#/t/classes">🏫 Lớp & HS</a><a href="#/t/stats">📈 Thống kê</a><a href="#/t/settings">⚙️ Cài đặt</a>`;
+
+// ------------------------------------------------------------------ xử lí click chung
+const actions = {};
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-act]');
+  if (!el) return;
+  const fn = actions[el.dataset.act];
+  if (fn) { e.preventDefault(); fn(el.dataset.arg, el, e); }
+});
+actions.logout = async () => { await store.logout(); setSession(null); go('#/'); };
+actions.speak = (arg) => speak(arg);
+
+// ================================================================== TRANG CHÀO
+function pageWelcome() {
+  layout(`
+  <section class="capt">
+    <div><h1>Luyện nói Tiếng Anh lớp 6 – 9</h1>
+    <p>12 Unit mỗi khối theo SGK Global Success · Bài thi nói theo lượt có câu hỏi đọc sẵn · Chấm theo khung CEFR, tối đa <b>2 điểm</b> · AI Speaking chấm thang <b>10</b> theo chuẩn bản ngữ</p></div>
+    <div class="chips"><span>🎧 Bài thi nói</span><span>📤 Nộp video</span><span>🤖 AI Speaking</span></div>
+  </section>
+  <div class="choose">
+    <a class="big-btn student" href="#/s/login"><i>🧑‍🎓</i><span>Em là Học sinh</span><small>Thi nói · Nộp video · AI Speaking · Xem điểm</small></a>
+    <a class="big-btn teacher" href="#/t/login"><i>👩‍🏫</i><span>Giáo viên</span><small>Giao bài · Xem & duyệt điểm · Thống kê</small></a>
+  </div>
+  <div class="stats">${[6, 7, 8, 9].map(g => `<div class="stat"><b>Lớp ${g}</b><span>12 Unit · mục tiêu ${GRADES[g].target}</span></div>`).join('')}</div>`, { cover: 'full' });
+}
+
+// ================================================================== ĐĂNG NHẬP
+function pageStudentLogin() {
+  layout(`
+  <section class="card narrow">
+    <h2>🧑‍🎓 Đăng nhập học sinh</h2>
+    <p class="muted">Nhập <b>mã học sinh</b> cô giáo đã phát cho em.</p>
+    <form id="f"><label>Mã học sinh<input name="code" required autocomplete="off" placeholder="Ví dụ: 9A1-07-KM" style="text-transform:uppercase"></label>
+    <button class="btn primary">Vào học</button></form>
+  </section>`);
+  $('#f').onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const s = await store.studentLogin(e.target.code.value);
+      setSession(s); toast(`Chào ${s.name}!`, 'ok'); go('#/s/home');
+    } catch (err) { toast(err.message, 'err'); }
+  };
+}
+
+function pageTeacherLogin() {
+  layout(`
+  <section class="card narrow">
+    <h2>👩‍🏫 Đăng nhập giáo viên</h2>
+    ${USE_FIREBASE
+      ? `<p class="muted">Đăng nhập bằng tài khoản Google của giáo viên.</p><button class="btn primary" id="g">Đăng nhập bằng Google</button>`
+      : `<p class="muted">Chế độ thử: mã PIN mặc định là <b>1234</b> (đổi trong mục Cài đặt).</p>
+         <form id="f"><label>Mã PIN<input name="pin" type="password" required inputmode="numeric"></label><button class="btn primary">Đăng nhập</button></form>`}
+  </section>`);
+  const done = (t) => { setSession(t); go('#/t/scores'); };
+  if (USE_FIREBASE) $('#g').onclick = async () => { try { done(await store.teacherLogin()); } catch (err) { toast(err.message, 'err'); } };
+  else $('#f').onsubmit = async (e) => { e.preventDefault(); try { done(await store.teacherLogin(e.target.pin.value)); } catch (err) { toast(err.message, 'err'); } };
+}
+
+// ------------------------------------------------------------------ lịch sử AI Speaking (lưu trên máy HS)
+function getAI(code) { try { return JSON.parse(localStorage.getItem('speakup_ai_' + code)) || []; } catch { return []; } }
+function addAI(code, item) { try { const l = getAI(code); l.unshift(item); localStorage.setItem('speakup_ai_' + code, JSON.stringify(l.slice(0, 80))); } catch { /* bỏ qua */ } }
+
+// ================================================================== HỌC SINH: TRANG CHỦ
+async function pageStudentHome() {
+  const s = getSession();
+  const g = GRADES[s.grade];
+  const [subs, assigns] = await Promise.all([store.listSubmissions({ studentId: s.code }), store.listAssignments(s.classId)]);
+  const best = {}; subs.forEach(x => { const t = official(x).total; best[x.topicId] = Math.max(best[x.topicId] ?? 0, t); });
+  const ai = {}; getAI(s.code).forEach(p => { ai[p.topicId] = Math.max(ai[p.topicId] ?? 0, p.total); });
+  const aHtml = assigns.length ? assigns.map(a => {
+    const t = topicOr(a.topicId, s.grade); const mine = subs.filter(x => x.assignmentId === a.id);
+    const late = a.due && Date.now() > new Date(a.due + 'T23:59:59').getTime();
+    return `<a class="assign ${mine.length ? 'done' : ''}" href="#/s/topic/${t.id}?tab=exam&a=${a.id}">
+      <b>${t.icon} ${h(t.unit)} · ${h(t.title)}</b><span>Hạn nộp: ${a.due ? new Date(a.due).toLocaleDateString('vi-VN') : 'không giới hạn'} ${late ? '(đã hết hạn)' : ''}</span>
+      <span>${mine.length ? `Đã nộp ${mine.length}/${a.maxAttempts} lần · Điểm cao nhất ${fmt(Math.max(...mine.map(m => official(m).total)))}/2` : `Chưa nộp · được nộp ${a.maxAttempts} lần`}</span></a>`;
+  }).join('') : '<p class="muted">Hiện chưa có bài được giao.</p>';
+  layout(`
+  <section class="card">
+    <h2>📌 Bài được giao</h2><div class="assign-list">${aHtml}</div>
+  </section>
+  <section>
+    <h2 class="sec">Lớp ${s.grade} · 12 Unit luyện nói <span class="pill">Mục tiêu CEFR ${g.target}</span></h2>
+    <p class="muted">Mỗi Unit có 3 phần: <b>🎧 Bài thi nói</b> theo lượt (6 câu, chấm /2) · <b>📤 Nộp video/ghi âm sẵn</b> (chấm /2) · <b>🤖 AI Speaking</b> tự luyện (chấm /10).</p>
+    <div class="grid">${topicsOf(s.grade).map(t => `
+      <a class="topic" href="#/s/topic/${t.id}" style="--c:${g.color}">
+        <div class="ic">${t.icon}</div><div class="no">${t.no}</div>
+        <h3>${h(t.title)}</h3><p>${h(t.vi)}</p>
+        <div class="meta"><span>${h(t.unit)}</span>${best[t.id] !== undefined ? `<span class="pill ok">Đã nộp · ${fmt(best[t.id])}/2</span>` : '<span class="pill grey">Chưa nộp</span>'}${ai[t.id] !== undefined ? `<span class="pill">🤖 ${fmt(ai[t.id])}/10</span>` : ''}</div>
+      </a>`).join('')}</div>
+  </section>`, { nav: studentNav(), cover: 'full' });
+}
+
+// ================================================================== HỌC SINH: TRANG UNIT
+async function pageTopic(id, params) {
+  const s = getSession();
+  const t = topicById(id);
+  if (!t || t.grade !== Number(s.grade)) return go('#/s/home');
+  const g = GRADES[t.grade];
+  let tab = ['exam', 'upload', 'ai'].includes(params.get('tab')) ? params.get('tab') : 'exam';
+  const assignId = params.get('a') || '';
+  let assignment = null, used = 0;
+  if (assignId) {
+    assignment = (await store.listAssignments(s.classId)).find(a => a.id === assignId) || null;
+    used = (await store.listSubmissions({ studentId: s.code })).filter(x => x.assignmentId === assignId).length;
+  }
+  const settings = await store.getSettings();
+  const steps = examSteps(t);
+  const attemptsLeft = () => assignment ? assignment.maxAttempts - used : Infinity;
+
+  layout(`
+  <a class="back" href="#/s/home">← Danh sách Unit</a>
+  <section class="card topic-head" style="--c:${g.color}">
+    <div class="ic big">${t.icon}</div>
+    <div><div class="muted">Lớp ${t.grade} · ${h(t.unit)} · Mục tiêu ${g.target}</div>
+    <h2>${h(t.title)}</h2><p>${h(t.vi)}</p></div>
+  </section>
+  <div class="tabs big-tabs">
+    <button class="tab" data-act="tab" data-arg="exam">🎧 Bài thi nói</button>
+    <button class="tab" data-act="tab" data-arg="upload">📤 Nộp video / ghi âm sẵn</button>
+    <button class="tab" data-act="tab" data-arg="ai">🤖 AI Speaking</button>
+  </div>
+  <div class="two">
+    <section class="card" id="info"></section>
+    <section class="card" id="pane"></section>
+  </div>
+  <section id="result"></section>`, { nav: studentNav() });
+
+  // ---------- cột trái: nội dung Unit
+  const vocabHtml = `<h3>🔤 Từ vựng gợi ý <small class="muted">(bấm để nghe)</small></h3>
+      <div class="chips">${t.vocab.map(v => `<button class="chip" data-act="speak" data-arg="${h(v)}">🔊 ${h(v)}</button>`).join('')}</div>
+      <h3>📐 Ngữ pháp nên dùng</h3><p>${h(t.grammar)}</p>
+      <h3>🚀 Câu mở đầu gợi ý</h3><p class="starter">“${h(t.starter)}”</p>`;
+  const examOutline = `<h3>📋 Cấu trúc bài thi nói</h3>
+      <ol class="parts">
+        ${t.warmup.map((q, i) => `<li><b>Câu ${i + 1}</b> · khởi động <span class="pill grey">tối đa ${EXAM_TIME.warmup / 60} phút</span><br>${h(q)}</li>`).join('')}
+        <li><b>Câu 4 · Topic talk</b> <span class="pill">tối đa ${EXAM_TIME.topic / 60} phút</span><br>${h(t.prompt)}<ul>${t.points.map(p => `<li>${h(p)}</li>`).join('')}</ul></li>
+        <li class="extra-intro">🔔 “${h(EXTRA_INTRO)}”</li>
+        ${t.extra.map((q, i) => `<li><b>Câu ${5 + i}</b> · mở rộng <span class="pill grey">tối đa ${EXAM_TIME.extra / 60} phút</span><br>${h(q)}</li>`).join('')}
+      </ol>`;
+  function renderInfo() {
+    if (tab === 'ai') {
+      $('#info').innerHTML = `<h3>📝 Đề bài AI Speaking</h3><p class="task">${h(t.prompt)}</p>
+        <h3>❓ Ý gợi ý</h3><ol>${t.points.map(q => `<li>${h(q)}</li>`).join('')}</ol>${vocabHtml}
+        <p class="muted">⏱️ Nên nói khoảng ${g.minSec}–${g.maxSec * 2} giây (tối đa 5 phút).</p>`;
+    } else {
+      $('#info').innerHTML = examOutline + vocabHtml;
+    }
+  }
+
+  // ---------- chuyển tab
+  function renderTab() {
+    document.querySelectorAll('.big-tabs .tab').forEach(b => b.classList.toggle('on', b.dataset.arg === tab));
+    stopSpeaking();
+    renderInfo();
+    $('#result').innerHTML = '';
+    if (tab === 'exam') renderExamIntro();
+    else if (tab === 'upload') renderUpload();
+    else renderAI();
+  }
+  actions.tab = (x) => {
+    if (exam.running && !confirm('Em đang làm bài thi. Chuyển tab sẽ huỷ bài đang làm. Tiếp tục?')) return;
+    stopExam(); tab = x; renderTab();
+  };
+
+  const quotaHtml = () => {
+    if (!assignment) return '<p class="info warn">Bài làm sẽ được chấm ngay và lưu vào sổ điểm của cô.</p>';
+    const left = attemptsLeft();
+    return `<p class="info warn">📌 Bài được giao: còn <b>${Math.max(left, 0)}</b>/${assignment.maxAttempts} lượt nộp. Bài làm được chấm ngay và lưu vào sổ điểm của cô.</p>`;
+  };
+
+  // Lưu bài nộp + hiện kết quả
+  async function saveAndShow(result, wav, kind, marks) {
+    await store.addSubmission({
+      studentId: s.code, studentName: s.name, classId: s.classId, className: s.className, grade: t.grade,
+      topicId: t.id, assignmentId: assignId, kind, marks: marks || null, result, approved: false
+    }, wav);
+    used++;
+    $('#result').innerHTML = resultHtml(result, t, {});
+    $('#result').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  // ======================= 🎧 BÀI THI NÓI THEO LƯỢT =======================
+  const exam = { running: false, stream: null, finish: null, skip: null, aborted: false };
+  function stopExam() {
+    exam.aborted = true; exam.running = false;
+    stopSpeaking();
+    try { exam.finish && exam.finish(); } catch { /* bỏ qua */ }
+    try { exam.skip && exam.skip(); } catch { /* bỏ qua */ }
+    if (exam.stream) { exam.stream.getTracks().forEach(x => x.stop()); exam.stream = null; }
+  }
+  onLeave(() => { stopExam(); stopSpeaking(); });
+
+  function renderExamIntro(msg = '') {
+    const left = attemptsLeft();
+    $('#pane').innerHTML = `
+      <h3>🎧 Bài thi nói theo lượt</h3>
+      <p>App sẽ <b>đọc từng câu hỏi</b>. Sau <b>3 tiếng tút</b> em bắt đầu trả lời, app tự ghi âm.</p>
+      <ul class="rules">
+        <li>Câu 1–3: câu hỏi khởi động · mỗi câu tối đa <b>1,5 phút</b></li>
+        <li>Câu 4: nói theo chủ đề (topic talk) · tối đa <b>5 phút</b> (có 1 phút chuẩn bị, bỏ qua được)</li>
+        <li>App nói “<i>${h(EXTRA_INTRO)}</i>”, rồi câu 5–6 · mỗi câu tối đa <b>1 phút</b></li>
+        <li>Trả lời xong sớm thì bấm <b>✅ Trả lời xong</b> để sang câu tiếp.</li>
+      </ul>
+      ${quotaHtml()}
+      <label class="check"><input type="checkbox" id="hideText"> 👂 Chỉ nghe, ẩn chữ câu hỏi (giống thi thật)</label>
+      ${msg}
+      <button class="btn primary wide" data-act="examStart" ${left <= 0 ? 'disabled' : ''}>🎙️ Bắt đầu bài thi</button>
+      ${left <= 0 ? '<p class="info err">Em đã dùng hết số lần nộp cho bài này.</p>' : ''}
+      <p class="muted">Dùng tai nghe để micro không thu lại giọng đọc câu hỏi. Em cho phép trình duyệt dùng micro khi được hỏi.</p>`;
+  }
+
+  function stageHtml(i, step, hide) {
+    return `
+      <div class="exam-stage">
+        <div class="exam-steps">${steps.map((x, k) => `<span class="${k < i ? 'done' : k === i ? 'cur' : ''}">${x.no}</span>`).join('')}</div>
+        <div class="q-card part-${step.part}">
+          <div class="q-no">${h(step.label)}</div>
+          ${hide ? '<p class="q-text muted">👂 Nghe câu hỏi…</p>' : `<p class="q-text">${h(step.text)}</p>${step.points ? `<ul>${step.points.map(p => `<li>${h(p)}</li>`).join('')}</ul>` : ''}`}
+        </div>
+        <div class="exam-status" id="exSt"></div>
+        <div class="countdown" id="exCd" hidden><b id="exT">${mmss(step.max)}</b><div class="bar"><i id="exBar"></i></div><small>Thời gian trả lời còn lại · tối đa ${mmss(step.max)}</small></div>
+        <div class="row">
+          <button class="btn primary" data-act="examNext" id="exNext" hidden>✅ Trả lời xong – sang câu tiếp</button>
+          <button class="btn" data-act="examSkipPrep" id="exSkip" hidden>⏭️ Bỏ qua chuẩn bị</button>
+          <button class="btn danger" data-act="examStop">✖ Dừng bài thi</button>
+        </div>
+      </div>`;
+  }
+  const status = (html) => { const el = $('#exSt'); if (el) el.innerHTML = html; };
+
+  function waitPrep(sec) {
+    return new Promise((res) => {
+      let left = sec; const btn = $('#exSkip'); btn.hidden = false;
+      status(`⏳ Chuẩn bị ý cho bài nói: còn <b id="prepT">${left}</b> giây`);
+      const iv = setInterval(() => { left--; const el = $('#prepT'); if (el) el.textContent = left; if (left <= 0) end(); }, 1000);
+      const end = () => { clearInterval(iv); exam.skip = null; if ($('#exSkip')) $('#exSkip').hidden = true; res(); };
+      exam.skip = end;
+    });
+  }
+  function recordAnswer(step) {
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      const rec = new Recorder((sec) => {
+        const left = step.max - sec;
+        if ($('#exT')) $('#exT').textContent = mmss(left);
+        if ($('#exBar')) $('#exBar').style.width = `${Math.min(100, sec / step.max * 100)}%`;
+        if ($('#exCd')) $('#exCd').classList.toggle('low', left <= 10);
+        if (sec >= step.max) done();
+      }, exam.stream);
+      const done = async () => { if (finished) return; finished = true; exam.finish = null; resolve(await rec.stop()); };
+      exam.finish = done;
+      rec.start().then(() => {
+        const cd = $('#exCd'); if (cd) cd.hidden = false;
+        const nb = $('#exNext'); if (nb) nb.hidden = false;
+        status('🔴 <b>Đang ghi âm</b> – em trả lời ngay nhé!');
+      }).catch(reject);
+    });
+  }
+
+  actions.examStart = async () => {
+    const hide = $('#hideText')?.checked;
+    try { exam.stream = await openMic(); }
+    catch { return renderExamIntro('<p class="info err">Không mở được micro. Em bấm vào biểu tượng 🔒 trên thanh địa chỉ → cho phép Micro, rồi thử lại.</p>'); }
+    exam.running = true; exam.aborted = false;
+    const blobs = [];
+    try {
+      for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        if (step.part === 'extra' && steps[i - 1]?.part === 'topic') {
+          $('#pane').innerHTML = stageHtml(i, { ...step, label: '🔔 Phần câu hỏi mở rộng', text: EXTRA_INTRO, points: null }, false);
+          status('🔊 Đang đọc…');
+          await playPrompt('extra', EXTRA_INTRO);
+          if (exam.aborted) return;
+        }
+        $('#pane').innerHTML = stageHtml(i, step, hide);
+        status('🔊 Đang đọc câu hỏi… em nghe kĩ nhé');
+        const spoken = step.part === 'topic'
+          ? `Question 4. ${step.text} You should talk about: ${step.points.join(' ')}`
+          : `Question ${step.no}. ${step.text}`;
+        await playPrompt(step.audioKey, spoken);
+        if (exam.aborted) return;
+        if (step.part === 'topic') { await waitPrep(60); if (exam.aborted) return; }
+        status('🔔 Chuẩn bị… trả lời sau tiếng tút thứ 3');
+        await beeps(3);
+        if (exam.aborted) return;
+        blobs.push(await recordAnswer(step));
+        if (exam.aborted) return;
+      }
+    } catch (err) {
+      if (exam.aborted) return;
+      stopExam(); return renderExamIntro(`<p class="info err">${h(err.message || 'Có lỗi khi ghi âm.')}</p>`);
+    }
+    exam.running = false;
+    if (exam.stream) { exam.stream.getTracks().forEach(x => x.stop()); exam.stream = null; }
+    $('#pane').innerHTML = '<h3>🎧 Bài thi nói</h3><div class="loading"><span class="spin"></span> Em đã hoàn thành 6 câu. Đang ghép bài và chấm… (khoảng 20–60 giây)</div>';
+    try {
+      const merged = await mergeToWav(blobs);
+      const ctx = { kind: 'exam', steps, marks: merged.marks };
+      const result = await scoreSpeech({ ...merged, topic: t, settings, ctx });
+      if (result.is_valid_answer === false) {
+        return renderExamIntro(`<p class="info err">⚠️ Chưa chấm được: ${h(result.invalid_reason_vi || 'Bài nói không hợp lệ.')} (Không tính lượt nộp.)</p>`);
+      }
+      await saveAndShow(result, merged.wav, 'exam', merged.marks);
+      $('#pane').innerHTML = `<h3>🎧 Bài thi nói</h3><p class="info ok">✅ Đã nộp và chấm xong! Điểm và nhận xét ở bên dưới.</p>
+        <p>🎧 Nghe lại bài làm của em:</p><audio controls src="${URL.createObjectURL(merged.wav)}"></audio>
+        <button class="btn" data-act="examAgain">🔁 Làm lại bài thi</button>`;
+    } catch (err) {
+      renderExamIntro(`<p class="info err">${h(err.message)} Bài làm chưa được lưu, em làm lại nhé.</p>`);
+    }
+  };
+  actions.examNext = () => { exam.finish && exam.finish(); };
+  actions.examSkipPrep = () => { exam.skip && exam.skip(); };
+  actions.examStop = () => { if (confirm('Dừng bài thi? Phần đã làm sẽ không được lưu.')) { stopExam(); renderExamIntro('<p class="info warn">Em đã dừng bài thi.</p>'); } };
+  actions.examAgain = () => { $('#result').innerHTML = ''; renderExamIntro(); };
+
+  // ======================= 📤 NỘP VIDEO / GHI ÂM SẴN =======================
+  let upFile = null;
+  function renderUpload() {
+    upFile = null;
+    $('#pane').innerHTML = `
+      <h3>📤 Nộp video / file ghi âm sẵn</h3>
+      <p>Em quay video hoặc ghi âm sẵn bài nói ở nhà rồi nộp lên. Trong bài, em nên lần lượt:</p>
+      <ul class="rules"><li>Trả lời 3 câu khởi động</li><li>Nói theo chủ đề (câu 4)</li><li>Trả lời 2 câu hỏi mở rộng</li></ul>
+      ${quotaHtml()}
+      <label class="upload">🎬 Chọn video hoặc file ghi âm (mp4, mov, mp3, m4a, wav… dài tối đa 12 phút)
+        <input type="file" id="upf" accept="video/*,audio/*,.mp4,.mov,.m4a,.mp3,.wav,.ogg,.webm,.aac"></label>
+      <div id="upPrev"></div>
+      <button class="btn primary wide" id="upGo" data-act="upSubmit" disabled>📤 Xác nhận nộp bài</button>
+      <div id="upSt"></div>`;
+    if (attemptsLeft() <= 0) { $('#upSt').innerHTML = '<p class="info err">Em đã dùng hết số lần nộp cho bài này.</p>'; }
+    $('#upf').onchange = (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      if (f.size > 300 * 1024 * 1024) { toast('File quá lớn (tối đa 300 MB).', 'err'); e.target.value = ''; return; }
+      upFile = f;
+      const url = URL.createObjectURL(f);
+      $('#upPrev').innerHTML = /^video\//.test(f.type) || /\.(mp4|mov|webm)$/i.test(f.name)
+        ? `<p>🎬 ${h(f.name)}</p><video controls src="${url}" class="vid"></video>`
+        : `<p>🎧 ${h(f.name)}</p><audio controls src="${url}"></audio>`;
+      $('#upGo').disabled = attemptsLeft() <= 0;
+    };
+  }
+  actions.upSubmit = async () => {
+    if (!upFile) return;
+    const btn = $('#upGo'); btn.disabled = true;
+    const st = $('#upSt');
+    st.innerHTML = '<div class="loading"><span class="spin"></span> Đang tách tiếng từ video và chấm bài… (khoảng 20–60 giây)</div>';
+    try {
+      const conv = await toWav16k(upFile);
+      if (conv.duration > 725) throw new Error('Bài nói dài quá 12 phút. Em cắt ngắn lại nhé.');
+      const result = await scoreSpeech({ ...conv, topic: t, settings, ctx: { kind: 'upload' } });
+      if (result.is_valid_answer === false) {
+        st.innerHTML = `<p class="info err">⚠️ Chưa chấm được: ${h(result.invalid_reason_vi || 'Bài nói không hợp lệ.')} (Không tính lượt nộp.)</p>`;
+        btn.disabled = false; return;
+      }
+      await saveAndShow(result, conv.wav, 'upload');
+      st.innerHTML = '<p class="info ok">✅ Đã nộp bài thành công! Điểm và nhận xét ở bên dưới.</p>';
+      btn.disabled = attemptsLeft() <= 0;
+    } catch (err) {
+      st.innerHTML = `<p class="info err">${h(err.message)}</p>`;
+      btn.disabled = false;
+    }
+  };
+
+  // ======================= 🤖 AI SPEAKING (thang 10) =======================
+  let aiAudio = null, aiRec = null, shadowText = '';
+  function renderAI() {
+    aiAudio = null;
+    const hist = getAI(s.code).filter(x => x.topicId === t.id).slice(0, 6);
+    $('#pane').innerHTML = `
+      <h3>🤖 AI Speaking – tự luyện nói</h3>
+      <p class="info">Luyện thoải mái, không giới hạn số lần, <b>không vào sổ điểm</b> của cô. AI chấm <b>thang 10 theo chuẩn người bản ngữ</b>, chỉ ra lỗi, gợi ý cách cải thiện và đưa <b>bài nói mẫu có audio</b> để em nghe và luyện nói lại.</p>
+      <div id="aiScript">${shadowText ? scriptHtml() : ''}</div>
+      <div class="recbox">
+        <button class="btn rec" id="aiRecBtn" data-act="aiRec">🎙️ ${shadowText ? 'Nói lại theo bài mẫu' : 'Bắt đầu ghi âm'}</button>
+        <span class="timer" id="aiT">00:00</span>
+      </div>
+      <div class="or">hoặc</div>
+      <label class="upload">📁 Tải file âm thanh / video lên
+        <input type="file" id="aiFile" accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.webm,.aac,.mp4,.mov"></label>
+      <div id="aiPrev"></div>
+      <button class="btn primary wide" id="aiGo" data-act="aiScore" disabled>✨ AI chấm & nhận xét (thang 10)</button>
+      <div id="aiSt"></div>
+      ${hist.length ? `<h3>📈 Các lần luyện gần đây</h3><div class="hist-list">${hist.map(x => `<span class="pill ${x.total >= 7.5 ? 'ok' : ''}">${dt(x.at)} · <b>${fmt(x.total)}/10</b>${x.shadow ? ' · theo bài mẫu' : ''}</span>`).join('')}</div>` : ''}`;
+    $('#aiFile').onchange = (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 300 * 1024 * 1024) { toast('File quá lớn.', 'err'); return; } setAI(f, f.name); };
+  }
+  const scriptHtml = () => `<div class="script"><div class="row between"><b>📜 Bài mẫu – em nhìn và nói theo</b><button class="link" data-act="aiFree">✖ Thôi, nói tự do</button></div><p>${h(shadowText)}</p></div>`;
+  function setAI(blob, name) {
+    aiAudio = { blob, name };
+    $('#aiPrev').innerHTML = `<p>🎧 Nghe lại (${h(name)}):</p><audio controls src="${URL.createObjectURL(blob)}"></audio>`;
+    $('#aiGo').disabled = false;
+  }
+  actions.aiRec = async () => {
+    const btn = $('#aiRecBtn');
+    if (!aiRec) {
+      try {
+        stopSpeaking();
+        aiRec = new Recorder(sec => { $('#aiT') && ($('#aiT').textContent = mmss(sec)); if (sec >= 300) actions.aiRec(); });
+        await aiRec.start();
+        btn.textContent = '⏹️ Dừng ghi âm'; btn.classList.add('on');
+      } catch (err) { aiRec = null; toast(err.message || 'Không mở được micro. Em cho phép trình duyệt dùng micro nhé.', 'err'); }
+    } else {
+      const blob = await aiRec.stop(); aiRec = null;
+      btn.textContent = '🎙️ Ghi âm lại'; btn.classList.remove('on');
+      setAI(blob, 'bản ghi âm');
+    }
+  };
+  actions.aiFree = () => { shadowText = ''; renderAI(); };
+  actions.aiScore = async () => {
+    if (!aiAudio) return;
+    const btn = $('#aiGo'); btn.disabled = true;
+    const st = $('#aiSt');
+    st.innerHTML = '<div class="loading"><span class="spin"></span> AI đang nghe và nhận xét… (khoảng 15–40 giây)</div>';
+    try {
+      const conv = await toWav16k(aiAudio.blob);
+      if (conv.duration > 305) throw new Error('Bài nói dài quá 5 phút. Em nói ngắn gọn hơn nhé.');
+      const r = await scoreAISpeaking({ ...conv, topic: t, settings, shadowText });
+      if (r.is_valid_answer === false) { st.innerHTML = `<p class="info err">⚠️ Chưa chấm được: ${h(r.invalid_reason_vi || 'Bài nói không hợp lệ.')}</p>`; btn.disabled = false; return; }
+      addAI(s.code, { topicId: t.id, at: Date.now(), total: r.total_10, shadow: !!shadowText });
+      st.innerHTML = '<p class="info ok">Đã chấm xong. Kết quả, lỗi cần sửa và bài nói mẫu ở bên dưới.</p>';
+      btn.disabled = false;
+      lastAI = r;
+      $('#result').innerHTML = result10Html(r);
+      $('#result').scrollIntoView({ behavior: 'smooth' });
+    } catch (err) {
+      st.innerHTML = `<p class="info err">${h(err.message)}</p>`;
+      btn.disabled = false;
+    }
+  };
+  let lastAI = null;
+  actions.playModel = async () => {
+    if (!lastAI) return;
+    const rate = Number($('#mSpeed')?.value || 0.9);
+    const spans = document.querySelectorAll('.model-text span');
+    await speakAsync(lastAI.model_speech, { rate, onSentence: (i) => spans.forEach((sp, k) => sp.classList.toggle('on', k === i)) });
+    spans.forEach(sp => sp.classList.remove('on'));
+  };
+  actions.stopModel = () => { stopSpeaking(); document.querySelectorAll('.model-text span').forEach(sp => sp.classList.remove('on')); };
+  actions.shadow = () => {
+    if (!lastAI) return;
+    stopSpeaking();
+    shadowText = lastAI.model_speech;
+    renderAI();
+    $('#pane').scrollIntoView({ behavior: 'smooth' });
+    toast('Em nghe bài mẫu rồi bấm "Nói lại theo bài mẫu" để luyện nhé!', 'ok');
+  };
+
+  renderTab();
+}
+
+// ------------------------------------------------------------------ kết quả AI Speaking (thang 10)
+function result10Html(r) {
+  const b = band10(r.total_10);
+  const bars = CRITERIA10.map(c => `
+    <div class="crit"><span>${c.vi}</span><div class="bar"><i style="width:${(r.scores[c.key] / 2.5) * 100}%"></i></div><b>${fmt(r.scores[c.key])}/2,5</b></div>`).join('');
+  return `
+  <div class="card result ai10">
+    ${r.demo ? '<p class="info warn">⚠️ KẾT QUẢ MẪU – app chưa có khoá Gemini nên chưa chấm thật. Cô vào Cài đặt để dán khoá.</p>' : ''}
+    <div class="score-head">
+      <div class="total ${b.cls}"><b>${fmt(r.total_10)}</b><span>/ 10 điểm</span><em>${b.label}</em></div>
+      <div class="crits">${bars}</div>
+      <div class="cefr"><span>Trình độ ước lượng</span><b>${h(r.cefr_level)}</b><span>${h(r.native_likeness_vi)}</span></div>
+    </div>
+    <h3>🗣️ Nhận xét chung</h3><p>${h(r.general_comment_vi)}</p>
+    <h3>🔍 Nhận xét chi tiết</h3>
+    <div class="details">${CRITERIA10.map(c => `<div><b>${c.vi} (${c.en})</b><p>${h(r.criteria_comments?.[c.key] || '')}</p></div>`).join('')}</div>
+    <h3>✏️ Lỗi mắc phải cần sửa</h3>${errTable(r.errors)}
+    ${r.better_phrases.length ? `<h3>🌟 Cách nói tự nhiên hơn (như người bản ngữ)</h3><div class="tbl-wrap"><table><thead><tr><th>Em đã nói</th><th>Người bản ngữ hay nói</th><th>Nghĩa</th></tr></thead><tbody>
+      ${r.better_phrases.map(p => `<tr><td class="bad">${h(p.instead_of)}</td><td class="good">${h(p.native)} <button class="chip sm" data-act="speak" data-arg="${h(p.native)}">🔊</button></td><td>${h(p.meaning_vi)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+    <h3>🚀 Hướng cải thiện cho em</h3><ol>${r.improvements.map(x => `<li>${h(x)}</li>`).join('')}</ol>
+    <div class="model-box">
+      <h3>🎧 Bài speaking mẫu – nghe và luyện nói lại</h3>
+      <div class="row">
+        <button class="btn primary" data-act="playModel">▶️ Nghe bài mẫu</button>
+        <button class="btn" data-act="stopModel">⏹️ Dừng</button>
+        <label class="inline">Tốc độ <select id="mSpeed"><option value="0.7">Chậm</option><option value="0.9" selected>Vừa</option><option value="1">Bình thường</option></select></label>
+      </div>
+      <p class="model-text">${splitSentences(r.model_speech).map(x => `<span>${h(x)} </span>`).join('')}</p>
+      <details><summary>🇻🇳 Bản dịch tiếng Việt</summary><p class="sample">${h(r.model_speech_vi)}</p></details>
+      <button class="btn primary wide" data-act="shadow">🎙️ Luyện nói lại theo bài mẫu</button>
+    </div>
+    <details><summary>📝 Lời em đã nói (transcript)</summary><p class="sample">${h(r.transcript)}</p></details>
+  </div>`;
+}
+
+function errTable(errors) {
+  return errors.length ? `<div class="tbl-wrap"><table class="errs"><thead><tr><th>Em đã nói</th><th>Cách nói đúng</th><th>Giải thích</th><th>Loại lỗi</th></tr></thead><tbody>
+      ${errors.map(e => `<tr><td class="bad">${h(e.said)}</td><td class="good">${h(e.correct)} ${e.ipa ? `<small>${h(e.ipa)}</small>` : ''} <button class="chip sm" data-act="speak" data-arg="${h(e.correct)}">🔊</button></td><td>${h(e.explanation_vi)}</td><td>${h(e.type)}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p>Không có lỗi đáng kể. Rất tốt!</p>';
+}
+
+// ------------------------------------------------------------------ hiển thị kết quả chấm (thang 2)
+function resultHtml(r, t, { teacherScores, teacherComment, approved } = {}) {
+  const scores = approved && teacherScores ? teacherScores : r.scores;
+  const total = CRITERIA.reduce((a, c) => a + Number(scores[c.key] || 0), 0);
+  const b = band(total);
+  const bars = CRITERIA.map(c => `
+    <div class="crit"><span>${c.vi}</span><div class="bar"><i style="width:${(scores[c.key] / 0.5) * 100}%"></i></div><b>${fmt(scores[c.key])}/0,5</b></div>`).join('');
+  const qs = t.warmup?.length ? examSteps(t) : [];
+  const per = (r.per_question || []).filter(p => p && p.no);
+  return `
+  <div class="card result">
+    ${r.demo ? '<p class="info warn">⚠️ KẾT QUẢ MẪU – app chưa có khoá Gemini nên chưa chấm thật. Cô vào Cài đặt để dán khoá.</p>' : ''}
+    ${approved ? '<p class="info ok">✔️ Điểm đã được cô giáo duyệt.</p>' : ''}
+    <div class="score-head">
+      <div class="total ${b.cls}"><b>${fmt(total)}</b><span>/ 2 điểm</span><em>${b.label}</em></div>
+      <div class="crits">${bars}</div>
+      <div class="cefr"><span>Trình độ ước lượng</span><b>${h(r.cefr_level)}</b><span>Mục tiêu lớp ${t.grade}: ${GRADES[t.grade].target}</span><em class="pill ${r.meets_target === 'chưa đạt' ? 'bad' : 'ok'}">${h(r.meets_target)}</em></div>
+    </div>
+    ${teacherComment ? `<div class="tcomment"><b>💬 Lời phê của cô:</b> ${h(teacherComment)}</div>` : ''}
+    <h3>🗣️ Nhận xét chung</h3><p>${h(r.general_comment)}</p><p class="vi">${h(r.general_comment_vi)}</p>
+    <h3>🔍 Nhận xét chi tiết</h3>
+    <div class="details">${CRITERIA.map(c => `<div><b>${c.vi} (${c.en})</b><p>${h(r.detailed_comments?.[c.key] || '')}</p></div>`).join('')}</div>
+    ${per.length ? `<h3>🧾 Nhận xét từng câu</h3><div class="tbl-wrap"><table><thead><tr><th>Câu</th><th>Câu hỏi</th><th>Đã trả lời</th><th>Nhận xét</th></tr></thead><tbody>
+      ${per.map(p => { const q = qs.find(x => x.no === Number(p.no)); return `<tr><td><b>${p.no}</b></td><td>${h(q?.text || '')}</td><td>${p.answered ? '✅' : '❌'}</td><td>${h(p.comment_vi)}${p.transcript ? `<br><small class="muted">“${h(p.transcript)}”</small>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div>` : ''}
+    <h3>✏️ Lỗi cần sửa</h3>${errTable(r.errors)}
+    <h3>💡 Đánh giá & lời khuyên cho lần sau</h3><ul>${r.tips.map(x => `<li>${h(x)}</li>`).join('')}</ul>
+    <details><summary>📖 Xem bài nói mẫu tham khảo</summary><p class="sample">${h(r.sample_answer)}</p>${r.sample_answer ? `<button class="chip" data-act="speak" data-arg="${h(r.sample_answer)}">🔊 Nghe bài mẫu</button>` : ''}</details>
+    <details><summary>📝 Lời em đã nói (transcript)</summary><p class="sample">${h(r.transcript)}</p></details>
+  </div>`;
+}
+
+// ================================================================== HỌC SINH: XEM ĐIỂM
+async function pageStudentScores() {
+  const s = getSession();
+  const subs = await store.listSubmissions({ studentId: s.code });
+  const avg = {}; CRITERIA.forEach(c => { avg[c.key] = subs.length ? subs.reduce((a, x) => a + Number(official(x).scores[c.key] || 0), 0) / subs.length : 0; });
+  const pts = [...subs].reverse().map(x => official(x).total);
+  const ai = getAI(s.code);
+  layout(`
+  <h2 class="sec">📊 Học sinh xem điểm</h2>
+  ${subs.length ? `
+  <div class="two">
+    <section class="card"><h3>Tiến bộ qua các lần nộp (thang 2)</h3>${sparkline(pts, 2)}</section>
+    <section class="card"><h3>Điểm trung bình từng tiêu chí</h3>${CRITERIA.map(c => `<div class="crit"><span>${c.vi}</span><div class="bar"><i style="width:${avg[c.key] / 0.5 * 100}%"></i></div><b>${fmt(avg[c.key])}</b></div>`).join('')}
+    <p class="muted">Tiêu chí có thanh ngắn nhất là phần em cần luyện thêm.</p></section>
+  </div>
+  <section class="card"><h3>📋 Bài thi nói & bài nộp</h3><div class="tbl-wrap"><table><thead><tr><th>Ngày nộp</th><th>Unit</th><th>Hình thức</th>${CRITERIA.map(c => `<th>${c.vi}</th>`).join('')}<th>Tổng /2</th><th>CEFR</th><th></th></tr></thead><tbody>
+  ${subs.map(x => { const o = official(x); const t = topicOr(x.topicId, x.grade); return `<tr><td>${dt(x.createdAt)}</td><td>${t.icon} ${h(t.unit)} · ${h(t.title)}</td><td>${kindOf(x)}</td>${CRITERIA.map(c => `<td>${fmt(o.scores[c.key])}</td>`).join('')}<td><b>${fmt(o.total)}</b>${o.byTeacher ? ' ✔️' : ''}</td><td>${h(x.result?.cefr_level)}</td><td><a href="#/s/sub/${x.id}">Xem</a></td></tr>`; }).join('')}
+  </tbody></table></div><p class="muted">✔️ = điểm đã được cô duyệt</p></section>` : '<section class="card"><p>Em chưa nộp bài nào. Vào mục <a href="#/s/home">12 Unit</a> để làm bài thi nói nhé!</p></section>'}
+  <section class="card"><h3>🤖 Điểm AI Speaking (thang 10 · chỉ lưu trên máy này)</h3>
+  ${ai.length ? `${sparkline([...ai].reverse().map(x => x.total), 10)}<div class="tbl-wrap"><table><thead><tr><th>Thời gian</th><th>Unit</th><th>Kiểu luyện</th><th>Điểm /10</th></tr></thead><tbody>
+    ${ai.map(x => { const t = topicOr(x.topicId, s.grade); return `<tr><td>${dt(x.at)}</td><td>${t.icon} ${h(t.unit)} · ${h(t.title)}</td><td>${x.shadow ? 'Nói theo bài mẫu' : 'Nói tự do'}</td><td><b>${fmt(x.total)}</b></td></tr>`; }).join('')}
+  </tbody></table></div>` : '<p class="muted">Em chưa luyện AI Speaking lần nào.</p>'}</section>`, { nav: studentNav() });
+}
+
+async function pageStudentSub(id) {
+  const s = getSession();
+  const sub = (await store.listSubmissions({ studentId: s.code })).find(x => x.id === id);
+  if (!sub) return go('#/s/scores');
+  const t = topicOr(sub.topicId, sub.grade);
+  const url = await store.getAudioUrl(sub);
+  layout(`<a class="back" href="#/s/scores">← Điểm của em</a>
+    <section class="card"><h2>${t.icon} ${h(t.unit)} · ${h(t.title)}</h2><p class="muted">${kindOf(sub)} · nộp lúc ${dt(sub.createdAt)}</p>${url ? `<audio controls src="${url}"></audio>` : ''}</section>
+    ${resultHtml(sub.result, t, sub)}`, { nav: studentNav() });
+}
+
+function sparkline(pts, max) {
+  if (!pts.length) return '';
+  const W = 420, H = 150, p = 24;
+  const x = (i) => p + (pts.length === 1 ? (W - 2 * p) / 2 : i * (W - 2 * p) / (pts.length - 1));
+  const y = (v) => H - p - (v / max) * (H - 2 * p);
+  const line = pts.map((v, i) => `${x(i)},${y(v)}`).join(' ');
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => f * max);
+  return `<svg viewBox="0 0 ${W} ${H}" class="spark" role="img" aria-label="Biểu đồ điểm">
+    ${ticks.map(v => `<line x1="${p}" x2="${W - p}" y1="${y(v)}" y2="${y(v)}" class="gl"/><text x="2" y="${y(v) + 4}">${fmt(v)}</text>`).join('')}
+    <polyline points="${line}"/>${pts.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="4"><title>Lần ${i + 1}: ${fmt(v)}/${max}</title></circle>`).join('')}</svg>`;
+}
+
+// ================================================================== GIÁO VIÊN: XEM ĐIỂM
+const tState = { grade: '', classId: '', topic: '', status: '', kind: '' };
+async function pageTeacherScores() {
+  const [classes, all, assigns] = await Promise.all([store.listClasses(), store.listSubmissions({}), store.listAssignments()]);
+  const classesF = classes.filter(c => !tState.grade || String(c.grade) === tState.grade);
+  let subs = all.filter(x => (!tState.grade || String(x.grade) === tState.grade) && (!tState.classId || x.classId === tState.classId));
+  if (tState.topic.startsWith('a:')) subs = subs.filter(x => x.assignmentId === tState.topic.slice(2));
+  else if (tState.topic) subs = subs.filter(x => x.topicId === tState.topic);
+  if (tState.kind) subs = subs.filter(x => (x.kind || 'upload') === tState.kind);
+  if (tState.status === 'review') subs = subs.filter(x => !x.approved && (x.result?.needs_teacher_review || x.result?.demo));
+  if (tState.status === 'approved') subs = subs.filter(x => x.approved);
+  if (tState.status === 'pending') subs = subs.filter(x => !x.approved);
+  const topicOpts = (tState.grade ? topicsOf(tState.grade) : TOPICS).map(t => `<option value="${t.id}" ${tState.topic === t.id ? 'selected' : ''}>Lớp ${t.grade} · ${h(t.unit)}. ${h(t.title)}</option>`).join('');
+  const assignOpts = assigns.filter(a => !tState.classId || a.classId === tState.classId).map(a => { const t = topicOr(a.topicId); const c = classes.find(c => c.id === a.classId); return `<option value="a:${a.id}" ${tState.topic === 'a:' + a.id ? 'selected' : ''}>📌 ${h(c?.name)} · ${h(t.unit)} ${h(t.title)}</option>`; }).join('');
+
+  // HS chưa nộp (khi lọc theo bài giao)
+  let missing = '';
+  if (tState.topic.startsWith('a:')) {
+    const a = assigns.find(x => x.id === tState.topic.slice(2));
+    if (a) {
+      const st = await store.listStudents(a.classId);
+      const done = new Set(all.filter(x => x.assignmentId === a.id).map(x => x.studentId));
+      const miss = st.filter(x => !done.has(x.code));
+      missing = `<section class="card"><h3>⏰ Học sinh chưa nộp (${miss.length}/${st.length})</h3>${miss.length ? `<p>${miss.map(m => h(m.name)).join(', ')}</p>` : '<p>Tất cả đã nộp. 🎉</p>'}</section>`;
+    }
+  }
+  layout(`
+  <h2 class="sec">📋 Giáo viên xem điểm</h2>
+  <section class="card filters">
+    <label>Khối<select id="fg"><option value="">Tất cả</option>${[6, 7, 8, 9].map(g => `<option ${tState.grade === String(g) ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
+    <label>Lớp<select id="fc"><option value="">Tất cả</option>${classesF.map(c => `<option value="${c.id}" ${tState.classId === c.id ? 'selected' : ''}>${h(c.name)}</option>`).join('')}</select></label>
+    <label>Unit / Bài giao<select id="ft"><option value="">Tất cả</option>${assignOpts}${topicOpts}</select></label>
+    <label>Hình thức<select id="fk"><option value="">Tất cả</option><option value="exam" ${tState.kind === 'exam' ? 'selected' : ''}>🎧 Bài thi nói</option><option value="upload" ${tState.kind === 'upload' ? 'selected' : ''}>📤 Nộp video/ghi âm</option></select></label>
+    <label>Trạng thái<select id="fs">
+      <option value="">Tất cả</option><option value="review" ${tState.status === 'review' ? 'selected' : ''}>⚠️ Cần GV xem lại</option>
+      <option value="pending" ${tState.status === 'pending' ? 'selected' : ''}>Chưa duyệt</option><option value="approved" ${tState.status === 'approved' ? 'selected' : ''}>Đã duyệt</option></select></label>
+    <button class="btn" data-act="exportCsv">⬇️ Xuất Excel</button>
+  </section>
+  ${missing}
+  <section class="card">
+    <p class="muted">${subs.length} bài nộp. Bấm <b>Chấm lại / Duyệt</b> để nghe bài, sửa điểm và viết lời phê.</p>
+    <div class="tbl-wrap"><table><thead><tr><th>Họ tên</th><th>Lớp</th><th>Unit</th><th>Hình thức</th>${CRITERIA.map(c => `<th>${c.vi}<br><small>/0,5</small></th>`).join('')}<th>Tổng<br><small>/2</small></th><th>CEFR</th><th>Nộp lúc</th><th>Trạng thái</th><th></th></tr></thead><tbody>
+    ${subs.map(x => { const o = official(x); const t = topicOr(x.topicId, x.grade); const flag = !x.approved && (x.result?.needs_teacher_review || x.result?.demo);
+      return `<tr class="${flag ? 'flag' : ''}"><td>${h(x.studentName)}</td><td>${h(x.className)}</td><td>${h(t.unit)}. ${h(t.title)}</td><td>${kindOf(x)}</td>${CRITERIA.map(c => `<td>${fmt(o.scores[c.key])}</td>`).join('')}<td><b>${fmt(o.total)}</b></td><td>${h(x.result?.cefr_level)}</td><td>${dt(x.createdAt)}</td>
+      <td>${x.approved ? '<span class="pill ok">Đã duyệt</span>' : flag ? '<span class="pill bad">Cần xem lại</span>' : '<span class="pill grey">Chưa duyệt</span>'}</td><td><a href="#/t/sub/${x.id}">Chấm lại / Duyệt</a></td></tr>`; }).join('') || '<tr><td colspan="13" class="muted">Chưa có bài nộp phù hợp bộ lọc.</td></tr>'}
+    </tbody></table></div>
+  </section>`, { nav: teacherNav() });
+  const re = () => pageTeacherScores();
+  $('#fg').onchange = (e) => { tState.grade = e.target.value; tState.classId = ''; tState.topic = ''; re(); };
+  $('#fc').onchange = (e) => { tState.classId = e.target.value; re(); };
+  $('#ft').onchange = (e) => { tState.topic = e.target.value; re(); };
+  $('#fk').onchange = (e) => { tState.kind = e.target.value; re(); };
+  $('#fs').onchange = (e) => { tState.status = e.target.value; re(); };
+  actions.exportCsv = () => {
+    const head = ['Họ tên', 'Mã HS', 'Lớp', 'Khối', 'Unit', 'Hình thức', ...CRITERIA.map(c => c.vi + ' (/0,5)'), 'Tổng (/2)', 'CEFR', 'Đạt mục tiêu', 'GV đã duyệt', 'Lời phê GV', 'Nộp lúc'];
+    const rows = subs.map(x => { const o = official(x); const t = topicOr(x.topicId, x.grade); return [x.studentName, x.studentId, x.className, x.grade, `${t.unit}. ${t.title}`, kindOf(x).replace(/^\S+\s/, ''), ...CRITERIA.map(c => fmt(o.scores[c.key])), fmt(o.total), x.result?.cefr_level, x.result?.meets_target, x.approved ? 'Có' : 'Chưa', x.teacherComment || '', dt(x.createdAt)]; });
+    const csv = [head, ...rows].map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + 'sep=;\r\n' + csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = `bang-diem-noi-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+  };
+}
+
+// ================================================================== GIÁO VIÊN: CHI TIẾT BÀI NỘP
+async function pageTeacherSub(id) {
+  const sub = (await store.listSubmissions({})).find(x => x.id === id);
+  if (!sub) return go('#/t/scores');
+  const t = topicOr(sub.topicId, sub.grade);
+  const url = await store.getAudioUrl(sub);
+  const cur = sub.teacherScores || sub.result.scores;
+  const opt = (v, sel) => [0, 0.25, 0.5].map(o => `<option value="${o}" ${Number(sel) === o ? 'selected' : ''}>${fmt(o)}</option>`).join('');
+  const steps = t.warmup.length ? examSteps(t) : [];
+  const marks = sub.kind === 'exam' && sub.marks ? `<h3>⏱️ Mốc thời gian từng câu trong file ghi âm</h3><ol class="marks">${sub.marks.map((m, i) => `<li><b>${mmss(m.start)}–${mmss(m.end)}</b> · ${h(steps[i]?.label || 'Câu ' + (i + 1))}: ${h(steps[i]?.text || '')} <span class="muted">(${m.length} giây)</span></li>`).join('')}</ol>` : '';
+  layout(`<a class="back" href="#/t/scores">← Bảng điểm</a>
+  <section class="card">
+    <h2>${h(sub.studentName)} · ${h(sub.className)}</h2>
+    <p>${t.icon} Lớp ${t.grade} · ${h(t.unit)} · <b>${h(t.title)}</b> · ${kindOf(sub)} · nộp lúc ${dt(sub.createdAt)}</p>
+    ${url ? `<audio controls src="${url}"></audio>` : '<p class="muted">Không lưu file âm thanh (xem transcript bên dưới).</p>'}
+    ${marks}
+    ${sub.result.needs_teacher_review && sub.result.review_reason ? `<p class="info warn">⚠️ AI đề nghị GV xem lại: ${h(sub.result.review_reason)}</p>` : ''}
+  </section>
+  <section class="card">
+    <h3>✍️ Giáo viên chấm lại / duyệt</h3>
+    <form id="ed" class="filters">${CRITERIA.map(c => `<label>${c.vi}<select name="${c.key}">${opt(0, cur[c.key])}</select></label>`).join('')}
+      <label class="grow">Lời phê của cô<textarea name="comment" rows="2">${h(sub.teacherComment || '')}</textarea></label>
+      <div class="row"><button class="btn primary">✔️ Lưu & Duyệt</button><button type="button" class="btn" data-act="print">🖨️ In phiếu nhận xét</button><button type="button" class="btn danger" data-act="delSub">🗑️ Xoá bài nộp</button></div>
+    </form>
+    <p class="muted">Điểm AI: ${CRITERIA.map(c => `${c.vi} ${fmt(sub.result.scores[c.key])}`).join(' · ')} · Tổng ${fmt(sub.result.total_2)}/2</p>
+  </section>
+  <div class="print-head"><h2>PHIẾU NHẬN XÉT BÀI NÓI</h2><p>${h(APP_INFO.schoolName)} · Học sinh: ${h(sub.studentName)} – Lớp ${h(sub.className)} · ${h(t.unit)}: ${h(t.title)} · ${dt(sub.createdAt)}</p></div>
+  ${resultHtml(sub.result, t, sub)}`, { nav: teacherNav() });
+  $('#ed').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target; const teacherScores = {}; CRITERIA.forEach(c => { teacherScores[c.key] = Number(f[c.key].value); });
+    await store.updateSubmission(id, { teacherScores, teacherComment: f.comment.value.trim(), approved: true, approvedAt: Date.now() });
+    toast('Đã lưu và duyệt điểm.', 'ok'); pageTeacherSub(id);
+  };
+  actions.print = () => window.print();
+  actions.delSub = async () => { if (confirm('Xoá hẳn bài nộp này? Không khôi phục được.')) { await store.deleteSubmission(id); toast('Đã xoá.', 'ok'); go('#/t/scores'); } };
+}
+
+// ================================================================== GIÁO VIÊN: LỚP & HỌC SINH
+async function pageClasses() {
+  const classes = await store.listClasses();
+  const students = await store.listStudents();
+  layout(`
+  <h2 class="sec">🏫 Quản lí lớp và học sinh</h2>
+  <section class="card">
+    <h3>➕ Tạo lớp mới</h3>
+    <form id="nc" class="filters"><label>Khối<select name="grade">${[6, 7, 8, 9].map(g => `<option>${g}</option>`).join('')}</select></label>
+      <label>Tên lớp<input name="name" required placeholder="Ví dụ: 9A1"></label><button class="btn primary">Tạo lớp</button></form>
+  </section>
+  ${classes.map(c => { const st = students.filter(s => s.classId === c.id); return `
+  <section class="card">
+    <div class="row between"><h3>Lớp ${h(c.name)} <span class="pill">Khối ${c.grade}</span> <span class="muted">${st.length} học sinh</span></h3>
+    <div class="row"><button class="btn" data-act="printCodes" data-arg="${c.id}">🖨️ In mã HS</button><button class="btn danger" data-act="delClass" data-arg="${c.id}">Xoá lớp</button></div></div>
+    <details ${st.length ? '' : 'open'}><summary>Thêm học sinh (dán danh sách)</summary>
+      <p class="muted">Mỗi dòng một học sinh. Có thể dán thẳng từ Excel 2 cột: STT và Họ tên (hoặc chỉ Họ tên).</p>
+      <textarea id="paste-${c.id}" rows="5" placeholder="1	Nguyễn Văn An&#10;2	Trần Thị Bình"></textarea>
+      <button class="btn primary" data-act="addStudents" data-arg="${c.id}">Thêm vào lớp ${h(c.name)}</button></details>
+    ${st.length ? `<div class="tbl-wrap"><table><thead><tr><th>STT</th><th>Họ tên</th><th>Mã học sinh</th><th></th></tr></thead><tbody>
+      ${st.map(s => `<tr><td>${s.no}</td><td>${h(s.name)}</td><td><code>${h(s.code)}</code></td><td><button class="link" data-act="delStudent" data-arg="${h(s.code)}">Xoá</button></td></tr>`).join('')}</tbody></table></div>` : ''}
+  </section>`; }).join('')}
+  ${classes.length ? '' : '<p class="muted">Chưa có lớp nào. Cô tạo lớp ở trên, hoặc vào Cài đặt → "Tạo dữ liệu mẫu" để xem thử.</p>'}`, { nav: teacherNav() });
+  $('#nc').onsubmit = async (e) => { e.preventDefault(); const f = e.target; await store.saveClass({ grade: Number(f.grade.value), name: f.name.value.trim().toUpperCase() }); toast('Đã tạo lớp.', 'ok'); pageClasses(); };
+  actions.addStudents = async (cid) => {
+    const c = classes.find(x => x.id === cid);
+    const lines = $('#paste-' + cid).value.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const existing = students.filter(s => s.classId === cid);
+    let no = existing.reduce((m, s) => Math.max(m, s.no || 0), 0);
+    const used = new Set(students.map(s => s.code));
+    const list = lines.map(l => {
+      const parts = l.split(/\t|;|,/).map(x => x.trim()).filter(Boolean);
+      const name = parts.length > 1 && /^\d+$/.test(parts[0]) ? parts.slice(1).join(' ') : parts.join(' ');
+      no++; return { no, name, classId: cid, className: c.name, grade: c.grade, code: makeCode(c.name, no, used) };
+    }).filter(s => s.name);
+    if (!list.length) return toast('Chưa có tên học sinh.', 'err');
+    await store.saveStudents(list); toast(`Đã thêm ${list.length} học sinh.`, 'ok'); pageClasses();
+  };
+  actions.delStudent = async (code) => { if (confirm('Xoá học sinh này?')) { await store.deleteStudent(code); pageClasses(); } };
+  actions.delClass = async (cid) => { if (confirm('Xoá lớp này cùng toàn bộ học sinh, bài giao và bài nộp của lớp? Không khôi phục được.')) { await store.deleteClass(cid); toast('Đã xoá lớp.', 'ok'); pageClasses(); } };
+  actions.printCodes = (cid) => {
+    const c = classes.find(x => x.id === cid); const st = students.filter(s => s.classId === cid);
+    const w = window.open('', '_blank');
+    w.document.write(`<html><head><meta charset="utf-8"><title>Mã HS ${h(c.name)}</title><style>body{font-family:Arial;padding:20px}.g{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.c{border:1px dashed #999;padding:10px;border-radius:6px}b{font-size:18px}</style></head><body><h2>${h(APP_INFO.appName)} – Mã học sinh lớp ${h(c.name)}</h2><p>Truy cập app → "Em là Học sinh" → nhập mã.</p><div class="g">${st.map(s => `<div class="c">${s.no}. ${h(s.name)}<br><b>${h(s.code)}</b></div>`).join('')}</div><script>print()<\/script></body></html>`);
+    w.document.close();
+  };
+}
+function makeCode(className, no, used) {
+  const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  let code;
+  do { code = `${className}-${String(no).padStart(2, '0')}-${L[Math.floor(Math.random() * L.length)]}${L[Math.floor(Math.random() * L.length)]}`; } while (used.has(code));
+  used.add(code); return code;
+}
+
+// ================================================================== GIÁO VIÊN: GIAO BÀI
+async function pageAssign() {
+  const [classes, assigns, subs] = await Promise.all([store.listClasses(), store.listAssignments(), store.listSubmissions({})]);
+  layout(`
+  <h2 class="sec">📌 Giao bài nói</h2>
+  <section class="card">
+    <p class="muted">Học sinh làm <b>Bài thi nói theo lượt</b> hoặc <b>nộp video/ghi âm sẵn</b> của Unit được giao; mỗi lần nộp tính 1 lượt.</p>
+    ${classes.length ? `<form id="na" class="filters">
+      <label>Lớp<select name="classId" id="acl">${classes.map(c => `<option value="${c.id}" data-g="${c.grade}">${h(c.name)} (khối ${c.grade})</option>`).join('')}</select></label>
+      <label class="grow">Unit<select name="topicId" id="atp"></select></label>
+      <label>Hạn nộp<input type="date" name="due"></label>
+      <label>Số lần được nộp<input type="number" name="max" min="1" max="10" value="2"></label>
+      <button class="btn primary">Giao bài</button></form>` : '<p>Cô cần <a href="#/t/classes">tạo lớp</a> trước.</p>'}
+  </section>
+  <section class="card"><h3>Các bài đã giao</h3>
+    <div class="tbl-wrap"><table><thead><tr><th>Lớp</th><th>Unit</th><th>Hạn nộp</th><th>Lượt nộp</th><th>Đã nộp</th><th></th></tr></thead><tbody>
+    ${assigns.map(a => { const c = classes.find(x => x.id === a.classId); const t = topicOr(a.topicId); const n = new Set(subs.filter(s => s.assignmentId === a.id).map(s => s.studentId)).size;
+      return `<tr><td>${h(c?.name)}</td><td>${t.icon} ${h(t.unit)}. ${h(t.title)}</td><td>${a.due ? new Date(a.due).toLocaleDateString('vi-VN') : '—'}</td><td>${a.maxAttempts}</td><td>${n} HS</td>
+      <td><button class="link" data-act="viewAssign" data-arg="${a.id}">Xem điểm</button> · <button class="link" data-act="delAssign" data-arg="${a.id}">Xoá</button></td></tr>`; }).join('') || '<tr><td colspan="6" class="muted">Chưa giao bài nào.</td></tr>'}
+    </tbody></table></div></section>`, { nav: teacherNav() });
+  const fill = () => { const g = $('#acl').selectedOptions[0].dataset.g; $('#atp').innerHTML = topicsOf(g).map(t => `<option value="${t.id}">${h(t.unit)}. ${h(t.title)}</option>`).join(''); };
+  if ($('#acl')) { fill(); $('#acl').onchange = fill; }
+  if ($('#na')) $('#na').onsubmit = async (e) => { e.preventDefault(); const f = e.target; await store.saveAssignment({ classId: f.classId.value, topicId: f.topicId.value, due: f.due.value, maxAttempts: Number(f.max.value) || 1 }); toast('Đã giao bài.', 'ok'); pageAssign(); };
+  actions.delAssign = async (id) => { if (confirm('Xoá bài giao này? (Bài HS đã nộp vẫn giữ.)')) { await store.deleteAssignment(id); pageAssign(); } };
+  actions.viewAssign = (id) => { const a = assigns.find(x => x.id === id); const c = classes.find(x => x.id === a.classId); tState.grade = String(c?.grade || ''); tState.classId = a.classId; tState.topic = 'a:' + id; tState.status = ''; go('#/t/scores'); };
+}
+
+// ================================================================== GIÁO VIÊN: THỐNG KÊ
+const sState = { classId: '' };
+async function pageStats() {
+  const classes = await store.listClasses();
+  if (!sState.classId && classes[0]) sState.classId = classes[0].id;
+  const subs = sState.classId ? await store.listSubmissions({ classId: sState.classId }) : [];
+  const n = subs.length;
+  const avg = {}; CRITERIA.forEach(c => { avg[c.key] = n ? subs.reduce((a, x) => a + Number(official(x).scores[c.key] || 0), 0) / n : 0; });
+  const totals = subs.map(x => official(x).total);
+  const dist = [0, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(v => ({ v, k: totals.filter(t => Math.abs(t - v) < 0.01).length }));
+  const maxK = Math.max(1, ...dist.map(d => d.k));
+  const meet = n ? subs.filter(x => x.result?.meets_target !== 'chưa đạt').length / n * 100 : 0;
+  const errCount = {};
+  subs.forEach(x => (x.result?.errors || []).forEach(e => { const k = `${e.type}|${(e.correct || '').trim()}`; if (!errCount[k]) errCount[k] = { ...e, n: 0 }; errCount[k].n++; }));
+  const top = Object.values(errCount).sort((a, b) => b.n - a.n).slice(0, 5);
+  layout(`
+  <h2 class="sec">📈 Thống kê lớp</h2>
+  <section class="card filters"><label>Lớp<select id="sc">${classes.map(c => `<option value="${c.id}" ${sState.classId === c.id ? 'selected' : ''}>${h(c.name)}</option>`).join('')}</select></label>
+    <div class="kpi"><b>${n}</b><span>bài nộp</span></div><div class="kpi"><b>${fmt(n ? totals.reduce((a, b) => a + b, 0) / n : 0)}</b><span>điểm TB /2</span></div><div class="kpi"><b>${Math.round(meet)}%</b><span>đạt mục tiêu CEFR</span></div></section>
+  <div class="two">
+    <section class="card"><h3>Điểm trung bình từng tiêu chí</h3>${CRITERIA.map(c => `<div class="crit"><span>${c.vi}</span><div class="bar"><i style="width:${avg[c.key] / 0.5 * 100}%"></i></div><b>${fmt(avg[c.key])}</b></div>`).join('')}</section>
+    <section class="card"><h3>Phổ điểm (tổng /2)</h3><div class="hist">${dist.map(d => `<div><i style="height:${d.k / maxK * 100}%" title="${d.k} bài"></i><b>${d.k || ''}</b><span>${fmt(d.v)}</span></div>`).join('')}</div></section>
+  </div>
+  <section class="card"><h3>🔝 5 lỗi phổ biến nhất của lớp (để chữa chung)</h3>
+    ${top.length ? `<div class="tbl-wrap"><table><thead><tr><th>Số lần</th><th>Loại</th><th>Cách nói đúng</th><th>Ví dụ HS nói</th><th>Giải thích</th></tr></thead><tbody>${top.map(e => `<tr><td>${e.n}</td><td>${h(e.type)}</td><td class="good">${h(e.correct)}</td><td class="bad">${h(e.said)}</td><td>${h(e.explanation_vi)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="muted">Chưa có dữ liệu.</p>'}</section>`, { nav: teacherNav() });
+  if ($('#sc')) $('#sc').onchange = (e) => { sState.classId = e.target.value; pageStats(); };
+}
+
+// ================================================================== GIÁO VIÊN: CÀI ĐẶT
+async function pageSettings() {
+  const s = await store.getSettings();
+  layout(`
+  <h2 class="sec">⚙️ Cài đặt</h2>
+  <section class="card">
+    <h3>🤖 Khoá Gemini (để AI chấm bài thật)</h3>
+    <p class="muted">Tạo khoá miễn phí tại <b>aistudio.google.com → Get API key</b>, rồi dán vào đây. Khi chưa có khoá, app chỉ trả <b>kết quả mẫu</b> để xem giao diện.
+    ${USE_FIREBASE ? '<br>⚠️ Khoá được lưu trên Firebase để máy của học sinh gọi được AI. Cô nên giới hạn khoá chỉ dùng cho địa chỉ web của app (Google Cloud Console → Credentials → Website restrictions).' : ''}</p>
+    <form id="sf" class="filters">
+      <label class="grow">Khoá Gemini API<input name="key" type="password" value="${h(s.geminiKey || '')}" autocomplete="off" placeholder="Dán khoá vào đây"></label>
+      <label>Mô hình<input name="model" value="${h(s.model || 'gemini-2.5-flash')}"></label>
+      ${USE_FIREBASE ? '' : `<label>Mã PIN giáo viên<input name="pin" value="${h(s.teacherPin || '1234')}" inputmode="numeric"></label>`}
+      <button class="btn primary">Lưu cài đặt</button>
+    </form>
+    <p class="muted">Trạng thái: ${s.geminiKey ? '✅ Đã có khoá – app chấm thật.' : '⚠️ Chưa có khoá – app trả kết quả mẫu.'} · Lưu dữ liệu: ${USE_FIREBASE ? 'Firebase (dùng chung)' : 'Chế độ thử (trên máy này)'}</p>
+  </section>
+  <section class="card">
+    <h3>🔊 Audio câu hỏi</h3>
+    <p class="muted">Mặc định máy tự đọc câu hỏi bằng giọng tiếng Anh của trình duyệt. Muốn dùng giọng thật, cô đặt file mp3 vào thư mục <code>public/audio/</code>, đặt tên theo mẫu <code>g6-01-q1.mp3</code> … <code>g6-01-q6.mp3</code> (lớp 6, Unit 1, câu 1–6) và <code>extra.mp3</code> cho câu “${h(EXTRA_INTRO)}”.</p>
+    <button class="btn" data-act="speak" data-arg="Question 1. What is the name of your school?">🔊 Nghe thử giọng đọc</button>
+    <button class="btn" data-act="testBeep">🔔 Nghe thử 3 tiếng tút</button>
+  </section>
+  ${USE_FIREBASE ? '' : `<section class="card"><h3>🧪 Dữ liệu thử</h3>
+    <p>Tạo 1 lớp mẫu (9A1, 5 học sinh, 1 bài giao, vài bài đã chấm) để cô bấm thử các trang.</p>
+    <div class="row"><button class="btn" data-act="seed">Tạo dữ liệu mẫu</button><button class="btn danger" data-act="reset">Xoá toàn bộ dữ liệu</button></div></section>`}`, { nav: teacherNav() });
+  $('#sf').onsubmit = async (e) => {
+    e.preventDefault(); const f = e.target;
+    const patch = { geminiKey: f.key.value.trim(), model: f.model.value.trim() || 'gemini-2.5-flash' };
+    if (f.pin) patch.teacherPin = f.pin.value.trim() || '1234';
+    await store.saveSettings(patch); toast('Đã lưu cài đặt.', 'ok'); pageSettings();
+  };
+  actions.testBeep = () => beeps(3);
+  actions.seed = async () => { await seed(); toast('Đã tạo dữ liệu mẫu: lớp 9A1.', 'ok'); go('#/t/scores'); };
+  actions.reset = async () => { if (confirm('Xoá toàn bộ lớp, học sinh, bài giao và bài nộp trên máy này?')) { await store.resetAll(); toast('Đã xoá.', 'ok'); pageSettings(); } };
+}
+
+async function seed() {
+  const c = await store.saveClass({ grade: 9, name: '9A1' });
+  const names = ['Nguyễn Minh Anh', 'Trần Gia Bảo', 'Lê Thu Hà', 'Phạm Đức Huy', 'Vũ Khánh Linh'];
+  const used = new Set();
+  const st = names.map((name, i) => ({ no: i + 1, name, classId: c.id, className: c.name, grade: 9, code: makeCode('9A1', i + 1, used) }));
+  st[0].code = '9A1-01-DEMO';
+  await store.saveStudents(st);
+  const a = await store.saveAssignment({ classId: c.id, topicId: 'g9-05', due: new Date(Date.now() + 7 * 864e5).toISOString().slice(0, 10), maxAttempts: 2 });
+  const samples = [
+    [0.5, 0.5, 0.5, 0.25, 'B1', 'đạt'], [0.25, 0.25, 0.5, 0.25, 'A2', 'chưa đạt'], [0.5, 0.5, 0.5, 0.5, 'B1', 'đạt'], [0.25, 0.5, 0.25, 0.25, 'A2', 'chưa đạt']
+  ];
+  for (let i = 0; i < samples.length; i++) {
+    const [p, g, ct, f, cefr, meet] = samples[i];
+    const result = {
+      demo: true, is_valid_answer: true, scores: { pronunciation: p, grammar: g, content: ct, fluency: f }, total_2: p + g + ct + f, cefr_level: cefr, meets_target: meet,
+      transcript: 'I still remember the most memorable experience I have had. Last summer I go to Da Lat with my family…',
+      general_comment: 'Sample data: your talk is on topic and easy to follow. Check your past simple verbs.', general_comment_vi: 'Dữ liệu mẫu: bài nói đúng chủ đề, dễ hiểu. Em kiểm tra lại động từ quá khứ.',
+      detailed_comments: { pronunciation: 'Clear on the whole. (Nhìn chung rõ.)', grammar: 'Mixes present and past tense. (Lẫn hiện tại và quá khứ.)', content: 'Answers most questions. (Trả lời gần đủ ý.)', fluency: 'Some pauses. (Còn ngập ngừng.)' },
+      per_question: [1, 2, 3, 4, 5, 6].map(no => ({ no, answered: !(i === 3 && no === 6), comment_vi: i === 3 && no === 6 ? 'Dữ liệu mẫu: chưa trả lời câu này.' : 'Dữ liệu mẫu: trả lời đúng ý.' })),
+      errors: [{ said: 'Last summer I go to Da Lat', correct: 'Last summer I went to Da Lat', explanation_vi: 'Có "last summer" → dùng quá khứ đơn.', type: 'ngữ pháp' },
+        { said: 'experience /ɪkˈsperɪəns/ (sai trọng âm)', correct: 'experience', explanation_vi: 'Trọng âm rơi vào âm tiết thứ hai: ex-PE-ri-ence.', type: 'phát âm', ipa: '/ɪkˈspɪəriəns/' }],
+      tips: ['Dùng quá khứ đơn khi kể chuyện đã xảy ra.', 'Thêm từ nối: first, then, after that.'], sample_answer: 'I still remember the most memorable experience I have had …', needs_teacher_review: i === 1, review_reason: i === 1 ? 'Dữ liệu mẫu' : ''
+    };
+    const marks = [[0, 8], [9, 17], [18, 27], [28, 120], [121, 135], [136, 150]].map(([s0, e0]) => ({ start: s0, end: e0, length: e0 - s0 }));
+    await store.addSubmission({ studentId: st[i].code, studentName: st[i].name, classId: c.id, className: c.name, grade: 9, topicId: 'g9-05', assignmentId: a.id, kind: i % 2 ? 'upload' : 'exam', marks: i % 2 ? null : marks, result, approved: i === 2, teacherScores: i === 2 ? result.scores : null, teacherComment: i === 2 ? 'Bài nói rất tốt, em tiếp tục phát huy nhé!' : '' }, null);
+  }
+}
+
+// ================================================================== BỘ ĐỊNH TUYẾN
+async function router() {
+  if (cleanup) { try { cleanup(); } catch { /* bỏ qua */ } cleanup = null; }
+  const [path, query] = (location.hash.slice(1) || '/').split('?');
+  const params = new URLSearchParams(query || '');
+  const parts = path.split('/').filter(Boolean);
+  const s = getSession();
+  try {
+    if (!parts.length) return pageWelcome();
+    if (parts[0] === 's') {
+      if (parts[1] === 'login') return pageStudentLogin();
+      if (!s || s.role !== 'student') return go('#/s/login');
+      if (parts[1] === 'home') return await pageStudentHome();
+      if (parts[1] === 'topic') return await pageTopic(parts[2], params);
+      if (parts[1] === 'scores') return await pageStudentScores();
+      if (parts[1] === 'sub') return await pageStudentSub(parts[2]);
+      return go('#/s/home');
+    }
+    if (parts[0] === 't') {
+      if (parts[1] === 'login') return pageTeacherLogin();
+      if (!s || s.role !== 'teacher') return go('#/t/login');
+      if (parts[1] === 'scores') return await pageTeacherScores();
+      if (parts[1] === 'sub') return await pageTeacherSub(parts[2]);
+      if (parts[1] === 'classes') return await pageClasses();
+      if (parts[1] === 'assign') return await pageAssign();
+      if (parts[1] === 'stats') return await pageStats();
+      if (parts[1] === 'settings') return await pageSettings();
+      return go('#/t/scores');
+    }
+    pageWelcome();
+  } catch (err) {
+    console.error(err);
+    layout(`<section class="card"><h2>Có lỗi xảy ra</h2><p>${h(err.message)}</p><a class="btn" href="#/">Về trang đầu</a></section>`);
+  }
+}
+
+window.addEventListener('hashchange', router);
+(async () => {
+  try { await store.init(); } catch (e) { console.error(e); toast('Không kết nối được Firebase: ' + e.message, 'err'); }
+  router();
+})();
