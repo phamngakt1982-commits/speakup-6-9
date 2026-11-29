@@ -173,10 +173,10 @@ export async function listGeminiModels(key) {
 // Chọn mô hình "flash" mới nhất (bỏ bản tts / image / lite / preview), trừ các mô hình đã thử
 export function bestFlash(names, avoid = []) {
   const skip = new Set([].concat(avoid));
-  // Flash trước (chấm tốt hơn, gói miễn phí ~20 bài/ngày mỗi mô hình), hết lượt thì sang Flash Lite (~500 bài/ngày)
+  // Flash Lite trước (nhanh, ổn định, gói miễn phí ~500 bài/ngày mỗi mô hình), lỗi / hết lượt thì sang Flash (~20 bài/ngày)
   const ok = names.filter(n => !skip.has(n) && /^gemini-\d/.test(n) && /-flash(-lite)?$/.test(n));
   const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
-  ok.sort((a, b) => (/lite/.test(a) - /lite/.test(b)) || ver(b) - ver(a));
+  ok.sort((a, b) => (/lite/.test(b) - /lite/.test(a)) || ver(b) - ver(a));
   return ok[0] || (!skip.has('gemini-flash-latest') && names.includes('gemini-flash-latest') ? 'gemini-flash-latest' : '');
 }
 function keyError(status, msg = '') {
@@ -197,7 +197,7 @@ const isBusy = (status) => status === 429 || status >= 500;
 // Gửi 1 yêu cầu; nếu mô hình bị ngừng hoặc đang quá tải thì tự chuyển sang mô hình flash khác.
 let autoModel = null; // mô hình đã chạy được gần nhất (dùng lại cho các lần sau)
 let modelList = null;
-async function generate(key, startModel, body, { tries = 10, timeout = 300000 } = {}) {
+async function generate(key, startModel, body, { tries = 10, timeout = 180000 } = {}) {
   let model = startModel; const tried = []; let lastErr;
   const others = async () => (modelList ||= await listGeminiModels(key).catch(() => []));
   for (let attempt = 0; attempt < tries; attempt++) {
@@ -213,7 +213,7 @@ async function generate(key, startModel, body, { tries = 10, timeout = 300000 } 
       if (res.status === 401 || res.status === 403 || /API key/i.test(msg)) { lastErr.fatal = true; break; }
       tried.push(model);
       if (isRetired(res.status, msg) || isBusy(res.status)) {
-        const alt = (isRetired(res.status, msg) && suggested(msg)) || bestFlash(await others(), tried);
+        const alt = bestFlash(await others(), tried) || (isRetired(res.status, msg) && suggested(msg));
         if (alt && !tried.includes(alt)) { model = alt; if (isBusy(res.status)) await sleep(1000); continue; }
         if (isBusy(res.status)) { tried.length = 0; await sleep(res.status === 429 ? 10000 : 4000); continue; }
       }

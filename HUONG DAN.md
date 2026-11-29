@@ -17,7 +17,7 @@ App luyện nói và chấm bài nói tiếng Anh lớp 6–9 (SGK Global Succes
 
 Khoá là thông tin riêng của cô: không gửi cho ai, không đăng lên mạng.
 
-**Giới hạn gói miễn phí** (xem tại aistudio.google.com → Rate Limit): mỗi mô hình Gemini Flash chấm khoảng **20 bài/ngày**, mỗi mô hình Flash **Lite** khoảng **500 bài/ngày**. App dùng Flash trước (chấm kĩ hơn), hết lượt thì tự sang Flash Lite (chấm nhanh hơn, ít khắt khe hơn). Mọi khoá trong cùng một dự án dùng chung hạn mức này. Nếu cả trường dùng nhiều, cô bấm **Set up billing** trong AI Studio (trả theo mức dùng, mỗi bài tốn rất ít; xem giá tại ai.google.dev/pricing).
+**Giới hạn gói miễn phí** (xem tại aistudio.google.com → Rate Limit): mỗi mô hình Gemini Flash chấm khoảng **20 bài/ngày**, mỗi mô hình Flash **Lite** khoảng **500 bài/ngày**. App dùng Flash Lite trước (chấm nhanh, khoảng 5–30 giây, ổn định), nếu lỗi hoặc hết lượt thì tự sang Flash (chấm kĩ hơn nhưng chậm, gói miễn phí hay quá tải). Mọi khoá trong cùng một dự án dùng chung hạn mức này. Nếu cả trường dùng nhiều, cô bấm **Set up billing** trong AI Studio (trả theo mức dùng, mỗi bài tốn rất ít; xem giá tại ai.google.dev/pricing).
 
 Khi chấm, app tự thử lại nếu Gemini bận, và tự đổi sang mô hình Gemini mới nếu mô hình cũ không còn. Nếu vẫn không chấm được (ví dụ hết lượt miễn phí), bài ghi âm của học sinh **được giữ lại** và có nút **🔁 Mark again** để chấm lại, không phải thi lại.
 

@@ -36,7 +36,7 @@ function load() {
   try { return JSON.parse(localStorage.getItem(LS)) || null; } catch { return null; }
 }
 function blank() {
-  return { settings: { teacherPin: '1234', geminiKey: '', model: 'gemini-flash-latest' }, classes: [], students: [], assignments: [], submissions: [] };
+  return { settings: { teacherPin: '1234', geminiKey: '', model: 'gemini-flash-lite-latest' }, classes: [], students: [], assignments: [], submissions: [] };
 }
 let mem = load() || blank();
 function save() {
@@ -142,7 +142,7 @@ const cloud = {
   async getSettings() {
     await ensureAnon();
     const d = await fb.getDoc(fb.doc(fb.db, 'settings', 'app'));
-    return { model: 'gemini-flash-latest', geminiKey: '', ...(d.exists() ? d.data() : {}) };
+    return { model: 'gemini-flash-lite-latest', geminiKey: '', ...(d.exists() ? d.data() : {}) };
   },
   async saveSettings(s) { await fb.setDoc(fb.doc(fb.db, 'settings', 'app'), s, { merge: true }); },
 

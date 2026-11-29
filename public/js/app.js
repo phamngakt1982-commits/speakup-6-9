@@ -1199,7 +1199,7 @@ async function pageSettings() {
     ${USE_FIREBASE ? '<br>⚠️ Khoá được lưu trên Firebase để máy của học sinh gọi được AI. Cô nên giới hạn khoá chỉ dùng cho địa chỉ web của app (Google Cloud Console → Credentials → Website restrictions).' : ''}</p>
     <form id="sf" class="filters">
       <label class="grow">Khoá Gemini API<input name="key" type="password" value="${h(s.geminiKey || '')}" autocomplete="off" placeholder="Dán khoá vào đây"></label>
-      <label>Mô hình<input name="model" value="${h(s.model || 'gemini-flash-latest')}"></label>
+      <label>Mô hình<input name="model" value="${h(s.model || 'gemini-flash-lite-latest')}"></label>
       ${USE_FIREBASE ? '' : `<label>Mã PIN giáo viên<input name="pin" value="${h(s.teacherPin || '1234')}" inputmode="numeric"></label>`}
       <button class="btn primary">Lưu cài đặt</button>
       <button class="btn" type="button" id="chkKey">🔍 Kiểm tra khoá</button>
@@ -1225,7 +1225,7 @@ async function pageSettings() {
     <div class="row"><button class="btn" data-act="seed">Tạo dữ liệu mẫu</button><button class="btn danger" data-act="reset">Xoá toàn bộ dữ liệu</button></div></section>`}`, { nav: teacherNav() });
   $('#sf').onsubmit = async (e) => {
     e.preventDefault(); const f = e.target;
-    const patch = { geminiKey: f.key.value.trim(), model: f.model.value.trim() || 'gemini-flash-latest' };
+    const patch = { geminiKey: f.key.value.trim(), model: f.model.value.trim() || 'gemini-flash-lite-latest' };
     if (f.pin) patch.teacherPin = f.pin.value.trim() || '1234';
     await store.saveSettings(patch); toast('Đã lưu cài đặt.', 'ok'); pageSettings();
   };
@@ -1233,7 +1233,7 @@ async function pageSettings() {
     const f = $('#sf'); const box = $('#keyMsg');
     box.innerHTML = '<div class="loading"><span class="spin"></span> Đang hỏi thử Gemini…</div>';
     try {
-      const r = await checkGeminiKey(f.key.value.trim(), f.model.value.trim() || 'gemini-flash-latest');
+      const r = await checkGeminiKey(f.key.value.trim(), f.model.value.trim() || 'gemini-flash-lite-latest');
       if (!r.ok) { box.innerHTML = `<p class="info err">❌ ${h(r.msg)}</p>`; return; }
       if (r.changed) f.model.value = r.use;
       box.innerHTML = `<p class="info ok">✅ ${h(r.msg)}${r.changed ? ' Mô hình cũ không còn dùng được nên app đã điền mô hình mới – cô bấm <b>Lưu cài đặt</b>.' : ''}</p>`;
