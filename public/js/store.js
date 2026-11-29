@@ -36,7 +36,7 @@ function load() {
   try { return JSON.parse(localStorage.getItem(LS)) || null; } catch { return null; }
 }
 function blank() {
-  return { settings: { teacherPin: '1234', geminiKey: '', model: 'gemini-2.5-flash' }, classes: [], students: [], assignments: [], submissions: [] };
+  return { settings: { teacherPin: '1234', geminiKey: '', model: 'gemini-flash-latest' }, classes: [], students: [], assignments: [], submissions: [] };
 }
 let mem = load() || blank();
 function save() {
@@ -122,10 +122,10 @@ const col = (name) => fb.collection(fb.db, name);
 function authError(e) {
   const c = e && e.code || '';
   const m = {
-    'auth/invalid-credential': 'Email hoặc mật khẩu không đúng. Nếu cô chưa từng đặt mật khẩu, bấm "Lần đầu vào app? Tạo mật khẩu".',
+    'auth/invalid-credential': 'Email hoặc mật khẩu không đúng. Nếu cô từng vào bằng Google, bấm "Hoặc đăng nhập bằng Google". Nếu chưa từng đặt mật khẩu, bấm "Lần đầu vào app? Tạo mật khẩu".',
     'auth/wrong-password': 'Mật khẩu không đúng.',
     'auth/user-not-found': 'Email này chưa tạo mật khẩu. Cô bấm "Lần đầu vào app? Tạo mật khẩu".',
-    'auth/email-already-in-use': 'Email này đã có mật khẩu rồi. Cô bấm "Đăng nhập" (hoặc "Quên mật khẩu?").',
+    'auth/email-already-in-use': 'Email này đã có tài khoản (có thể cô từng vào bằng Google). Cô bấm "Hoặc đăng nhập bằng Google", hoặc bấm "Quên mật khẩu?" để đặt mật khẩu mới qua email.',
     'auth/invalid-email': 'Email không hợp lệ.',
     'auth/weak-password': 'Mật khẩu phải có 6 chữ số.',
     'auth/too-many-requests': 'Nhập sai quá nhiều lần. Cô đợi vài phút rồi thử lại.',
@@ -142,7 +142,7 @@ const cloud = {
   async getSettings() {
     await ensureAnon();
     const d = await fb.getDoc(fb.doc(fb.db, 'settings', 'app'));
-    return { model: 'gemini-2.5-flash', geminiKey: '', ...(d.exists() ? d.data() : {}) };
+    return { model: 'gemini-flash-latest', geminiKey: '', ...(d.exists() ? d.data() : {}) };
   },
   async saveSettings(s) { await fb.setDoc(fb.doc(fb.db, 'settings', 'app'), s, { merge: true }); },
 

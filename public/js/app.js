@@ -1,8 +1,9 @@
 import { store, USE_FIREBASE } from './store.js';
 import { APP_INFO } from './config.js';
 import { TOPICS, GRADES, EXAM_TIME, EXTRA_INTRO, topicsOf, topicById, examSteps } from './topics.js';
-import { Recorder, openMic, toWav16k, mergeToWav, speak, speakAsync, stopSpeaking, playPrompt, beeps, splitSentences } from './audio.js';
-import { scoreSpeech, scoreAISpeaking, CRITERIA, CRITERIA10, band, band10 } from './scorer.js';
+import { SPEAKING_TESTS, TEST_TIME, TEST_SAY, testsOf, testById, isTestId, testSteps } from './tests.js';
+import { Recorder, openMic, toWav16k, mergeToWav, speak, speakAsync, stopSpeaking, playPrompt, beeps, longBeep, fanfare, splitSentences } from './audio.js';
+import { scoreSpeech, scoreAISpeaking, checkGeminiKey, CRITERIA, CRITERIA10, band, band10 } from './scorer.js';
 
 // ------------------------------------------------------------------ tiện ích
 const $ = (s, el = document) => el.querySelector(s);
@@ -21,7 +22,9 @@ const getSession = () => { try { return JSON.parse(sessionStorage.getItem(SESSIO
 const setSession = (s) => { try { s ? sessionStorage.setItem(SESSION, JSON.stringify(s)) : sessionStorage.removeItem(SESSION); } catch { /* bỏ qua */ } };
 // Chủ đề của bài nộp cũ không còn trong danh sách → hiển thị tạm, không làm hỏng trang
 const topicOr = (id, grade) => topicById(id) || { id, grade: Number(grade) || 6, no: '?', unit: '', icon: '❔', title: '(chủ đề cũ)', vi: '', warmup: [], points: [], extra: [], prompt: '', vocab: [], grammar: '', starter: '' };
-const KIND = { exam: '🎧 Bài thi nói', upload: '📤 Nộp video/ghi âm' };
+const KIND = { exam: '🎧 Bài thi nói', upload: '📤 Nộp video/ghi âm', test: '🎤 Speaking Test' };
+const PART_NAMES = { 1: 'Introduction', 2: 'Topic', 3: 'Discussion' };
+const subLink = (topicId, assignId) => isTestId(topicId) ? `#/s/test/${topicId}${assignId ? `?a=${assignId}` : ''}` : `#/s/topic/${topicId}?tab=exam${assignId ? `&a=${assignId}` : ''}`;
 const kindOf = (sub) => KIND[sub.kind] || '📤 Nộp ghi âm';
 
 // Việc cần dọn khi rời trang (tắt micro, dừng đọc…)
@@ -64,7 +67,7 @@ function layout(inner, { nav = publicNav(), cover = 'slim' } = {}) {
   </div>`;
 }
 const publicNav = () => `<a href="#/">🏠 Trang chủ</a><a href="#/s/login">🧑‍🎓 Học sinh</a><a href="#/t/login">👩‍🏫 Giáo viên</a>`;
-const studentNav = () => `<a href="#/s/home">📚 12 Unit luyện nói</a><a href="#/s/scores">📊 HS xem điểm</a>`;
+const studentNav = () => `<a href="#/s/home">📚 12 Unit luyện nói</a><a href="#/s/tests">🎤 Speaking Test</a><a href="#/s/scores">📊 HS xem điểm</a>`;
 const teacherNav = () => `<a href="#/t/scores">📋 GV xem điểm</a><a href="#/t/assign">📌 Giao bài</a><a href="#/t/classes">🏫 Lớp & HS</a><a href="#/t/stats">📈 Thống kê</a><a href="#/t/settings">⚙️ Cài đặt</a>`;
 
 // ------------------------------------------------------------------ xử lí click chung
@@ -181,13 +184,18 @@ async function pageStudentHome() {
   const aHtml = assigns.length ? assigns.map(a => {
     const t = topicOr(a.topicId, s.grade); const mine = subs.filter(x => x.assignmentId === a.id);
     const late = a.due && Date.now() > new Date(a.due + 'T23:59:59').getTime();
-    return `<a class="assign ${mine.length ? 'done' : ''}" href="#/s/topic/${t.id}?tab=exam&a=${a.id}">
+    return `<a class="assign ${mine.length ? 'done' : ''}" href="${subLink(t.id, a.id)}">
       <b>${t.icon} ${h(t.unit)} · ${h(t.title)}</b><span>Hạn nộp: ${a.due ? new Date(a.due).toLocaleDateString('vi-VN') : 'không giới hạn'} ${late ? '(đã hết hạn)' : ''}</span>
       <span>${mine.length ? `Đã nộp ${mine.length}/${a.maxAttempts} lần · Điểm cao nhất ${fmt(Math.max(...mine.map(m => official(m).total)))}/2` : `Chưa nộp · được nộp ${a.maxAttempts} lần`}</span></a>`;
   }).join('') : '<p class="muted">Hiện chưa có bài được giao.</p>';
   layout(`
   <section class="card">
     <h2>📌 Bài được giao</h2><div class="assign-list">${aHtml}</div>
+  </section>
+  <section class="card st-promo">
+    <div><h2>🎤 Speaking Test – Lớp ${s.grade}</h2>
+    <p class="muted">Bài thi nói 3 phần: <b>Part 1</b> Introduction · <b>Part 2</b> Topic (chọn 1 trong 2) · <b>Part 3</b> Discussion. Chấm theo thang <b>2 điểm</b>.</p></div>
+    <a class="btn primary" href="#/s/tests">Vào phòng thi →</a>
   </section>
   <section>
     <h2 class="sec">Lớp ${s.grade} · 12 Unit luyện nói <span class="pill">Mục tiêu CEFR ${g.target}</span></h2>
@@ -403,9 +411,11 @@ async function pageTopic(id, params) {
     }
     exam.running = false;
     if (exam.stream) { exam.stream.getTracks().forEach(x => x.stop()); exam.stream = null; }
-    $('#pane').innerHTML = '<h3>🎧 Speaking Test</h3><div class="loading"><span class="spin"></span> You have finished all 6 questions. Marking your test… (about 20–60 seconds)</div>';
+    $('#pane').innerHTML = '<h3>🎧 Speaking Test</h3><div class="loading"><span class="spin"></span> You have finished all 6 questions. Marking your test… (about 1–3 minutes, please do not close this page)</div>';
+    let merged = null;
+    const mark = async () => {
     try {
-      const merged = await mergeToWav(blobs);
+      if (!merged) merged = await mergeToWav(blobs);
       const ctx = { kind: 'exam', steps, marks: merged.marks };
       const result = await scoreSpeech({ ...merged, topic: t, settings, ctx });
       if (result.is_valid_answer === false) {
@@ -416,9 +426,18 @@ async function pageTopic(id, params) {
         <p>🎧 Listen to your answers:</p><audio controls src="${URL.createObjectURL(merged.wav)}"></audio>
         <button class="btn" data-act="examAgain">🔁 Take the test again</button>`;
     } catch (err) {
-      renderExamIntro(`<p class="info err">${h(err.message)} Your test was not saved. Please try again.</p>`);
+      if (!merged) return renderExamIntro(`<p class="info err">${h(err.message)} Your test was not saved. Please try again.</p>`);
+      exam.retry = () => { $('#pane').innerHTML = '<h3>🎧 Speaking Test</h3><div class="loading"><span class="spin"></span> Marking your test again…</div>'; mark(); };
+      $('#pane').innerHTML = `<h3>🎧 Speaking Test</h3><p class="info err">${h(err.message)}</p>
+        <p>Your recording is kept. Wait a moment, then press <b>Mark again</b> – you do not need to take the test again.</p>
+        <p><audio controls src="${URL.createObjectURL(merged.wav)}"></audio></p>
+        <div class="row"><button class="btn primary" data-act="examRetry">🔁 Mark again</button>
+        <a class="btn" download="speaking-test.wav" href="${URL.createObjectURL(merged.wav)}">💾 Save my recording</a></div>`;
     }
+    };
+    await mark();
   };
+  actions.examRetry = () => { exam.retry && exam.retry(); };
   actions.examNext = () => { exam.finish && exam.finish(); };
   actions.examSkipPrep = () => { exam.skip && exam.skip(); };
   actions.examStop = () => { if (confirm('Stop the test? Your answers will not be saved.')) { stopExam(); renderExamIntro('<p class="info warn">You stopped the test.</p>'); } };
@@ -454,7 +473,7 @@ async function pageTopic(id, params) {
     if (!upFile) return;
     const btn = $('#upGo'); btn.disabled = true;
     const st = $('#upSt');
-    st.innerHTML = '<div class="loading"><span class="spin"></span> Processing and marking your recording… (about 20–60 seconds)</div>';
+    st.innerHTML = '<div class="loading"><span class="spin"></span> Processing and marking your recording… (about 1–3 minutes, please do not close this page)</div>';
     try {
       const conv = await toWav16k(upFile);
       if (conv.duration > 725) throw new Error('Your recording is longer than 12 minutes. Please make it shorter.');
@@ -558,6 +577,280 @@ async function pageTopic(id, params) {
   renderTab();
 }
 
+// ================================================================== HỌC SINH: DANH SÁCH SPEAKING TEST
+async function pageTests() {
+  const s = getSession();
+  const g = GRADES[s.grade];
+  const subs = await store.listSubmissions({ studentId: s.code });
+  const best = {}; subs.filter(x => x.kind === 'test').forEach(x => { best[x.topicId] = Math.max(best[x.topicId] ?? 0, official(x).total); });
+  layout(`
+  <h2 class="sec">🎤 Speaking Test · Grade ${s.grade} <span class="pill">Target CEFR ${g.target}</span></h2>
+  <section class="card">
+    <h3>📋 Test format</h3>
+    <ol class="parts">
+      <li><b>Part 1 · Introduction</b> – answer ${2} questions about yourself <span class="pill grey">max ${TEST_TIME.intro / 60} min each</span></li>
+      <li><b>Part 2 · Topic</b> – choose 1 of 2 topics, prepare for 1 minute, then talk <span class="pill">max ${TEST_TIME.topic / 60} min</span></li>
+      <li><b>Part 3 · Discussion</b> – answer 3 questions about your topic <span class="pill grey">max ${TEST_TIME.extra / 60} min each</span></li>
+    </ol>
+    <p class="muted">The app reads every question. After <b>3 beeps</b>, start answering. Total score: <b>2 points</b>.</p>
+  </section>
+  <div class="grid">${testsOf(s.grade).map(t => `
+    <a class="topic" href="#/s/test/${t.id}" style="--c:${g.color}">
+      <div class="ic">🎤</div><div class="no">${t.no}</div>
+      <h3>Speaking Test ${t.no}</h3><p>${h(t.term)} · ${h(t.units)}</p>
+      <p class="muted">Topic A: ${h(t.topics[0].title)}<br>Topic B: ${h(t.topics[1].title)}</p>
+      <div class="meta">${best[t.id] !== undefined ? `<span class="pill ok">Done · ${fmt(best[t.id])}/2</span>` : '<span class="pill grey">Not taken</span>'}</div>
+    </a>`).join('')}</div>`, { nav: studentNav() });
+}
+
+// ================================================================== HỌC SINH: LÀM SPEAKING TEST (3 PHẦN)
+const ALARM_SVG = `<svg viewBox="0 0 120 120" class="alarm" aria-hidden="true">
+  <circle cx="60" cy="66" r="40" fill="#fff" stroke="#E8461A" stroke-width="8"/>
+  <path d="M24 30 L38 16 M96 30 L82 16" stroke="#E8461A" stroke-width="9" stroke-linecap="round"/>
+  <path d="M60 66 L60 42 M60 66 L78 76" stroke="#3a2a1a" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="60" cy="66" r="5" fill="#3a2a1a"/>
+  <path d="M34 108 L42 98 M86 108 L78 98" stroke="#E8461A" stroke-width="7" stroke-linecap="round"/></svg>`;
+function showOverlay(html, ms) {
+  return new Promise((res) => {
+    const d = document.createElement('div'); d.className = 'timeup'; d.innerHTML = `<div class="timeup-box">${html}</div>`;
+    document.body.appendChild(d);
+    if (ms) setTimeout(() => { d.remove(); res(); }, ms); else res(d);
+  });
+}
+
+async function pageSpeakingTest(id, params) {
+  const s = getSession();
+  const test = testById(id);
+  if (!test || test.grade !== Number(s.grade)) return go('#/s/tests');
+  const g = GRADES[test.grade];
+  const assignId = params.get('a') || '';
+  let assignment = null, used = 0;
+  if (assignId) {
+    assignment = (await store.listAssignments(s.classId)).find(a => a.id === assignId) || null;
+    used = (await store.listSubmissions({ studentId: s.code })).filter(x => x.assignmentId === assignId).length;
+  }
+  const settings = await store.getSettings();
+  const attemptsLeft = () => assignment ? assignment.maxAttempts - used : Infinity;
+
+  layout(`
+  <a class="back" href="#/s/tests">← Speaking Tests</a>
+  <section class="card topic-head" style="--c:${g.color}">
+    <div class="ic big">🎤</div>
+    <div><div class="muted">Grade ${test.grade} · ${h(test.units)} · Target ${g.target}</div>
+    <h2>Speaking Test ${test.no}</h2><p>${h(test.term)}</p></div>
+  </section>
+  <section class="card st-stage" id="tp"></section>
+  <section id="result"></section>`, { nav: studentNav() });
+
+  const st = { running: false, aborted: false, stream: null, finish: null, skip: null, pick: null };
+  function stopTest() {
+    st.aborted = true; st.running = false; stopSpeaking();
+    try { st.finish && st.finish(); } catch { /* bỏ qua */ }
+    try { st.skip && st.skip(); } catch { /* bỏ qua */ }
+    try { st.pick && st.pick(null); } catch { /* bỏ qua */ }
+    if (st.stream) { st.stream.getTracks().forEach(x => x.stop()); st.stream = null; }
+    document.querySelectorAll('.timeup').forEach(x => x.remove());
+  }
+  onLeave(stopTest);
+  const pane = () => $('#tp');
+  const status = (html) => { const el = $('#stSt'); if (el) el.innerHTML = html; };
+
+  function renderIntro(msg = '') {
+    const left = attemptsLeft();
+    pane().innerHTML = `
+      <h3>🎤 Speaking Test ${test.no} – 3 parts</h3>
+      <ul class="rules">
+        <li><b>Part 1 · Introduction:</b> the app reads 2 questions about you. After <b>3 beeps</b>, answer each one (max <b>1 minute</b>).</li>
+        <li><b>Part 2 · Topic:</b> choose <b>1 of 2 topics</b>. You have 1 minute to prepare (you can skip it). The app says “<i>${h(TEST_SAY.talk)}</i>” – then talk for up to <b>5 minutes</b>. When the time is up, you will hear a beep.</li>
+        <li><b>Part 3 · Discussion:</b> the app reads 3 questions about your topic. After <b>3 beeps</b>, answer each one (max <b>1 minute</b>).</li>
+        <li>If you finish an answer early, click <b>✅ Done</b> to go on.</li>
+      </ul>
+      ${assignment ? `<p class="info warn">📌 Assignment: <b>${Math.max(left, 0)}</b>/${assignment.maxAttempts} attempts left.</p>` : '<p class="info warn">Your test will be marked right away and saved to your teacher\'s gradebook.</p>'}
+      <label class="check"><input type="checkbox" id="hideText"> 👂 Listen only – hide the questions in Part 1 and Part 3 (like the real test)</label>
+      ${msg}
+      <button class="btn primary wide" data-act="stStart" ${left <= 0 ? 'disabled' : ''}>🎙️ Start the Speaking Test</button>
+      ${left <= 0 ? '<p class="info err">You have used all your attempts for this test.</p>' : ''}
+      <p class="muted">Use headphones so the microphone does not pick up the questions. Allow the browser to use your microphone when asked.</p>`;
+  }
+
+  // Khung một câu hỏi
+  function stage(step, idx, total, hide) {
+    pane().innerHTML = `
+      <div class="exam-stage">
+        <div class="st-parts">${[1, 2, 3].map(p => `<span class="${p < step.part ? 'done' : p === step.part ? 'cur' : ''}">Part ${p} · ${PART_NAMES[p]}</span>`).join('')}</div>
+        <div class="q-card part-${step.part === 1 ? 'warmup' : step.part === 2 ? 'topic' : 'extra'}">
+          <div class="q-no">${h(step.label)}</div>
+          ${hide && step.part !== 2 ? '<p class="q-text muted">👂 Listen to the question…</p>' : `<p class="q-text">${h(step.text)}</p>${step.points ? `<ul>${step.points.map(p => `<li>${h(p)}</li>`).join('')}</ul>` : ''}`}
+        </div>
+        <div class="exam-status" id="stSt"></div>
+        <div class="countdown" id="stCd" hidden><b id="stT">${mmss(step.max)}</b><div class="bar"><i id="stBar"></i></div><small>Time left to answer · max ${mmss(step.max)}</small></div>
+        <div class="row">
+          <button class="btn primary" data-act="stNext" id="stNext" hidden>✅ Done – go on</button>
+          <button class="btn" data-act="stSkip" id="stSkipBtn" hidden>⏭️ I'm ready</button>
+          <button class="btn danger" data-act="stStop">✖ Stop the test</button>
+        </div>
+        <p class="muted small">Answer ${idx + 1} of ${total}</p>
+      </div>`;
+  }
+  function record(step) {
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      const rec = new Recorder((sec) => {
+        const left = step.max - sec;
+        if ($('#stT')) $('#stT').textContent = mmss(left);
+        if ($('#stBar')) $('#stBar').style.width = `${Math.min(100, sec / step.max * 100)}%`;
+        if ($('#stCd')) $('#stCd').classList.toggle('low', left <= 10);
+        if (sec >= step.max) done(true);
+      }, st.stream);
+      const done = async (timedOut = false) => { if (finished) return; finished = true; st.finish = null; resolve({ blob: await rec.stop(), timedOut }); };
+      st.finish = () => done(false);
+      rec.start().then(() => {
+        const cd = $('#stCd'); if (cd) cd.hidden = false;
+        const nb = $('#stNext'); if (nb) nb.hidden = false;
+        status('🔴 <b>Recording</b> – start answering now!');
+      }).catch(reject);
+    });
+  }
+  function waitPrep(sec) {
+    return new Promise((res) => {
+      let left = sec; const btn = $('#stSkipBtn'); if (btn) btn.hidden = false;
+      status(`⏳ Prepare your talk: <b id="prepT">${left}</b> seconds left`);
+      const iv = setInterval(() => { left--; const el = $('#prepT'); if (el) el.textContent = left; if (left <= 0) end(); }, 1000);
+      const end = () => { clearInterval(iv); st.skip = null; if ($('#stSkipBtn')) $('#stSkipBtn').hidden = true; res(); };
+      st.skip = end;
+    });
+  }
+  function chooseTopic() {
+    return new Promise((res) => {
+      pane().innerHTML = `
+        <div class="exam-stage">
+          <div class="st-parts"><span class="done">Part 1 · Introduction</span><span class="cur">Part 2 · Topic</span><span>Part 3 · Discussion</span></div>
+          <h3>Part 2 · Choose ONE topic</h3>
+          <div class="st-choose">${test.topics.map(tp => `
+            <button class="st-topic" data-act="stPick" data-arg="${tp.key}">
+              <span class="st-key">Topic ${tp.key}</span><b>${h(tp.prompt)}</b>
+              <ul>${tp.points.map(p => `<li>${h(p)}</li>`).join('')}</ul>
+              <span class="btn primary">Choose this topic</span></button>`).join('')}</div>
+          <div class="exam-status" id="stSt"></div>
+          <div class="row"><button class="btn danger" data-act="stStop">✖ Stop the test</button></div>
+        </div>`;
+      st.pick = (k) => { st.pick = null; res(k); };
+    });
+  }
+  async function timeUp(final) {
+    longBeep();
+    await showOverlay(`${ALARM_SVG}<h2>TIME IS UP!</h2>${final ? '<p>🎉 You have finished the Speaking Test.</p>' : '<p>Part 2 is over.</p>'}`, final ? 3800 : 2600);
+  }
+  const say = async (key, text) => { status('🔊 Listen…'); await playPrompt(key, text); };
+
+  actions.stStart = async () => {
+    const hide = $('#hideText')?.checked;
+    try { st.stream = await openMic(); }
+    catch { return renderIntro('<p class="info err">Cannot open the microphone. Click the 🔒 icon in the address bar → allow Microphone, then try again.</p>'); }
+    st.running = true; st.aborted = false;
+    const blobs = [];
+    let chosen = null;
+    const total = test.part1.length + 1 + 3;
+    let idx = 0;
+    const ask = async (step, spoken) => {
+      stage(step, idx, total, hide);
+      await say(step.audioKey, spoken);
+      if (st.aborted) return null;
+      status('🔔 Get ready… answer after the 3rd beep');
+      await beeps(3);
+      if (st.aborted) return null;
+      const r = await record(step);
+      idx++;
+      return r;
+    };
+    try {
+      // -------- PART 1
+      const s1 = testSteps(test, 'A').filter(x => x.part === 1);
+      stage({ ...s1[0], label: 'Part 1 · Introduction', text: 'Please answer the questions about yourself.', points: null }, idx, total, false);
+      await say('test-part1', TEST_SAY.part1); if (st.aborted) return;
+      for (const step of s1) {
+        const r = await ask(step, `Question ${step.no}. ${step.text}`); if (!r || st.aborted) return;
+        blobs.push(r.blob);
+      }
+      // -------- PART 2
+      const pickP = chooseTopic();
+      status('🔊 Listen…'); await playPrompt('test-part2', TEST_SAY.part2);
+      status('👆 Click the topic you want to talk about.');
+      chosen = await pickP; if (!chosen || st.aborted) return;
+      stopSpeaking();
+      const steps = testSteps(test, chosen);
+      const s2 = steps.find(x => x.part === 2);
+      stage(s2, idx, total, false);
+      await waitPrep(TEST_TIME.prep); if (st.aborted) return;
+      await say('test-talk', TEST_SAY.talk); if (st.aborted) return;
+      status('🔔 Get ready… start after the 3rd beep');
+      await beeps(3); if (st.aborted) return;
+      const r2 = await record(s2); idx++; if (st.aborted) return;
+      blobs.push(r2.blob);
+      if (r2.timedOut) await timeUp(false);
+      // -------- PART 3
+      const s3 = steps.filter(x => x.part === 3);
+      stage({ ...s3[0], label: 'Part 3 · Discussion', text: 'Now answer some questions about your topic.', points: null }, idx, total, false);
+      await say('test-part3', TEST_SAY.part3); if (st.aborted) return;
+      for (const step of s3) {
+        const r = await ask(step, `Question ${step.no}. ${step.text}`); if (!r || st.aborted) return;
+        blobs.push(r.blob);
+      }
+    } catch (err) {
+      if (st.aborted) return;
+      stopTest(); return renderIntro(`<p class="info err">${h(err.message || 'Recording error.')}</p>`);
+    }
+    // -------- KẾT THÚC
+    st.running = false;
+    if (st.stream) { st.stream.getTracks().forEach(x => x.stop()); st.stream = null; }
+    const endP = timeUp(true);
+    fanfare().then(() => playPrompt('test-end', TEST_SAY.end));
+    await endP;
+    pane().innerHTML = '<h3>🎤 Speaking Test</h3><div class="loading"><span class="spin"></span> Well done! You have finished all 3 parts. Marking your test… (about 1–3 minutes, please do not close this page)</div>';
+    let merged = null;
+    const mark = async () => {
+    try {
+      const steps = testSteps(test, chosen);
+      const tp = test.topics.find(x => x.key === chosen);
+      if (!merged) merged = await mergeToWav(blobs);
+      const ctx = { kind: 'test', steps, marks: merged.marks };
+      const topic = { ...tp, grade: test.grade, kind: 'test', no: tp.unit, testNo: test.no, units: test.units, warmup: [], starter: '' };
+      const result = await scoreSpeech({ ...merged, topic, settings, ctx });
+      if (result.is_valid_answer === false) {
+        return renderIntro(`<p class="info err">⚠️ Could not mark: ${h(result.invalid_reason_vi || 'Invalid answer.')} (This attempt is not counted.)</p>`);
+      }
+      await store.addSubmission({
+        studentId: s.code, studentName: s.name, classId: s.classId, className: s.className, grade: test.grade,
+        topicId: test.id, assignmentId: assignId, kind: 'test', chosenTopic: chosen, marks: merged.marks, result, approved: false
+      }, merged.wav);
+      used++;
+      pane().innerHTML = `<h3>🎤 Speaking Test ${test.no}</h3><p class="info ok">✅ Submitted and marked! Your score and feedback are below. You can see them again in <a href="#/s/scores">📊 HS xem điểm</a>.</p>
+        <p>🎧 Listen to your answers:</p><audio controls src="${URL.createObjectURL(merged.wav)}"></audio>
+        <button class="btn" data-act="stAgain">🔁 Take the test again</button>`;
+      $('#result').innerHTML = resultHtml(result, test, { chosenTopic: chosen });
+      $('#result').scrollIntoView({ behavior: 'smooth' });
+    } catch (err) {
+      if (!merged) return renderIntro(`<p class="info err">${h(err.message)} Your test was not saved. Please try again.</p>`);
+      // Giữ lại bài đã ghi để chấm lại, không bắt HS thi lại từ đầu
+      st.retry = () => { pane().innerHTML = '<h3>🎤 Speaking Test</h3><div class="loading"><span class="spin"></span> Marking your test again…</div>'; mark(); };
+      pane().innerHTML = `<h3>🎤 Speaking Test ${test.no}</h3><p class="info err">${h(err.message)}</p>
+        <p>Your recording is kept. Wait a moment, then press <b>Mark again</b> – you do not need to take the test again.</p>
+        <p><audio controls src="${URL.createObjectURL(merged.wav)}"></audio></p>
+        <div class="row"><button class="btn primary" data-act="stRetry">🔁 Mark again</button>
+        <a class="btn" download="speaking-test-${h(s.code || 'hs')}.wav" href="${URL.createObjectURL(merged.wav)}">💾 Save my recording</a></div>`;
+    }
+    };
+    await mark();
+  };
+  actions.stRetry = () => { st.retry && st.retry(); };
+  actions.stNext = () => { st.finish && st.finish(); };
+  actions.stSkip = () => { st.skip && st.skip(); };
+  actions.stPick = (k) => { st.pick && st.pick(k); };
+  actions.stStop = () => { if (confirm('Stop the test? Your answers will not be saved.')) { stopTest(); renderIntro('<p class="info warn">You stopped the test.</p>'); } };
+  actions.stAgain = () => { $('#result').innerHTML = ''; renderIntro(); };
+  renderIntro();
+}
+
 // ------------------------------------------------------------------ kết quả AI Speaking (thang 10)
 function result10Html(r) {
   const b = band10(r.total_10);
@@ -600,13 +893,15 @@ function errTable(errors) {
 }
 
 // ------------------------------------------------------------------ hiển thị kết quả chấm (thang 2)
-function resultHtml(r, t, { teacherScores, teacherComment, approved } = {}) {
+function resultHtml(r, t, { teacherScores, teacherComment, approved, chosenTopic } = {}) {
   const scores = approved && teacherScores ? teacherScores : r.scores;
   const total = CRITERIA.reduce((a, c) => a + Number(scores[c.key] || 0), 0);
   const b = band(total);
   const bars = CRITERIA.map(c => `
     <div class="crit"><span>${c.vi}</span><div class="bar"><i style="width:${(scores[c.key] / 0.5) * 100}%"></i></div><b>${fmt(scores[c.key])}/0,5</b></div>`).join('');
-  const qs = t.warmup?.length ? examSteps(t) : [];
+  const isTest = t.kind === 'test';
+  const qs = isTest ? testSteps(t, chosenTopic).map((x, i) => ({ ...x, no: i + 1, text: `${x.label} – ${x.text}` })) : t.warmup?.length ? examSteps(t) : [];
+  const tp = isTest ? (t.topics.find(x => x.key === chosenTopic) || null) : null;
   const per = (r.per_question || []).filter(p => p && p.no);
   return `
   <div class="card result">
@@ -618,15 +913,17 @@ function resultHtml(r, t, { teacherScores, teacherComment, approved } = {}) {
       <div class="cefr"><span>Trình độ ước lượng</span><b>${h(r.cefr_level)}</b><span>Mục tiêu lớp ${t.grade}: ${GRADES[t.grade].target}</span><em class="pill ${r.meets_target === 'chưa đạt' ? 'bad' : 'ok'}">${h(r.meets_target)}</em></div>
     </div>
     ${teacherComment ? `<div class="tcomment"><b>💬 Lời phê của cô:</b> ${h(teacherComment)}</div>` : ''}
+    ${tp ? `<p class="muted">Part 2 – Topic ${tp.key}: <b>${h(tp.prompt)}</b></p>` : ''}
     <h3>🗣️ Nhận xét chung</h3><p>${h(r.general_comment)}</p><p class="vi">${h(r.general_comment_vi)}</p>
     <h3>🔍 Nhận xét chi tiết</h3>
     <div class="details">${CRITERIA.map(c => `<div><b>${c.vi} (${c.en})</b><p>${h(r.detailed_comments?.[c.key] || '')}</p></div>`).join('')}</div>
+    ${isTest && r.per_part?.length ? `<h3>🧩 Nhận xét từng phần</h3><div class="details">${r.per_part.map(p => `<div><b>Part ${h(p.part)} · ${PART_NAMES[p.part] || ''}</b><p>${h(p.comment_vi)}</p><p>👉 <b>Hướng khắc phục:</b> ${h(p.improve_vi)}</p></div>`).join('')}</div>` : ''}
     ${per.length ? `<h3>🧾 Nhận xét từng câu</h3><div class="tbl-wrap"><table><thead><tr><th>Câu</th><th>Câu hỏi</th><th>Đã trả lời</th><th>Nhận xét</th></tr></thead><tbody>
       ${per.map(p => { const q = qs.find(x => x.no === Number(p.no)); return `<tr><td><b>${p.no}</b></td><td>${h(q?.text || '')}</td><td>${p.answered ? '✅' : '❌'}</td><td>${h(p.comment_vi)}${p.transcript ? `<br><small class="muted">“${h(p.transcript)}”</small>` : ''}</td></tr>`; }).join('')}
     </tbody></table></div>` : ''}
     <h3>✏️ Lỗi cần sửa</h3>${errTable(r.errors)}
-    <h3>💡 Đánh giá & lời khuyên cho lần sau</h3><ul>${r.tips.map(x => `<li>${h(x)}</li>`).join('')}</ul>
-    <details><summary>📖 Xem bài nói mẫu tham khảo</summary><p class="sample">${h(r.sample_answer)}</p>${r.sample_answer ? `<button class="chip" data-act="speak" data-arg="${h(r.sample_answer)}">🔊 Nghe bài mẫu</button>` : ''}</details>
+    <h3>${isTest ? '🚀 Hướng khắc phục cho bài Speaking Test lần tới' : '💡 Đánh giá & lời khuyên cho lần sau'}</h3><ul>${r.tips.map(x => `<li>${h(x)}</li>`).join('')}</ul>
+    <details><summary>📖 Xem bài nói mẫu tham khảo${isTest ? ' (Part 2)' : ''}</summary><p class="sample">${h(r.sample_answer)}</p>${r.sample_answer ? `<button class="chip" data-act="speak" data-arg="${h(r.sample_answer)}">🔊 Nghe bài mẫu</button>` : ''}</details>
     <details><summary>📝 Lời em đã nói (transcript)</summary><p class="sample">${h(r.transcript)}</p></details>
   </div>`;
 }
@@ -646,9 +943,9 @@ async function pageStudentScores() {
     <section class="card"><h3>Điểm trung bình từng tiêu chí</h3>${CRITERIA.map(c => `<div class="crit"><span>${c.vi}</span><div class="bar"><i style="width:${avg[c.key] / 0.5 * 100}%"></i></div><b>${fmt(avg[c.key])}</b></div>`).join('')}
     <p class="muted">Tiêu chí có thanh ngắn nhất là phần em cần luyện thêm.</p></section>
   </div>
-  <section class="card"><h3>📋 Bài thi nói & bài nộp</h3><div class="tbl-wrap"><table><thead><tr><th>Ngày nộp</th><th>Unit</th><th>Hình thức</th>${CRITERIA.map(c => `<th>${c.vi}</th>`).join('')}<th>Tổng /2</th><th>CEFR</th><th></th></tr></thead><tbody>
+  <section class="card"><h3>📋 Speaking Test, bài thi nói & bài nộp</h3><div class="tbl-wrap"><table><thead><tr><th>Ngày nộp</th><th>Unit</th><th>Hình thức</th>${CRITERIA.map(c => `<th>${c.vi}</th>`).join('')}<th>Tổng /2</th><th>CEFR</th><th></th></tr></thead><tbody>
   ${subs.map(x => { const o = official(x); const t = topicOr(x.topicId, x.grade); return `<tr><td>${dt(x.createdAt)}</td><td>${t.icon} ${h(t.unit)} · ${h(t.title)}</td><td>${kindOf(x)}</td>${CRITERIA.map(c => `<td>${fmt(o.scores[c.key])}</td>`).join('')}<td><b>${fmt(o.total)}</b>${o.byTeacher ? ' ✔️' : ''}</td><td>${h(x.result?.cefr_level)}</td><td><a href="#/s/sub/${x.id}">Xem</a></td></tr>`; }).join('')}
-  </tbody></table></div><p class="muted">✔️ = điểm đã được cô duyệt</p></section>` : '<section class="card"><p>Em chưa nộp bài nào. Vào mục <a href="#/s/home">12 Unit</a> để làm bài thi nói nhé!</p></section>'}
+  </tbody></table></div><p class="muted">✔️ = điểm đã được cô duyệt</p></section>` : '<section class="card"><p>Em chưa nộp bài nào. Vào mục <a href="#/s/tests">🎤 Speaking Test</a> hoặc <a href="#/s/home">12 Unit</a> để làm bài thi nói nhé!</p></section>'}
   <section class="card"><h3>🤖 Điểm AI Speaking (thang 10 · chỉ lưu trên máy này)</h3>
   ${ai.length ? `${sparkline([...ai].reverse().map(x => x.total), 10)}<div class="tbl-wrap"><table><thead><tr><th>Thời gian</th><th>Unit</th><th>Kiểu luyện</th><th>Điểm /10</th></tr></thead><tbody>
     ${ai.map(x => { const t = topicOr(x.topicId, s.grade); return `<tr><td>${dt(x.at)}</td><td>${t.icon} ${h(t.unit)} · ${h(t.title)}</td><td>${x.shadow ? 'Nói theo bài mẫu' : 'Nói tự do'}</td><td><b>${fmt(x.total)}</b></td></tr>`; }).join('')}
@@ -662,7 +959,7 @@ async function pageStudentSub(id) {
   const t = topicOr(sub.topicId, sub.grade);
   const url = await store.getAudioUrl(sub);
   layout(`<a class="back" href="#/s/scores">← Điểm của em</a>
-    <section class="card"><h2>${t.icon} ${h(t.unit)} · ${h(t.title)}</h2><p class="muted">${kindOf(sub)} · nộp lúc ${dt(sub.createdAt)}</p>${url ? `<audio controls src="${url}"></audio>` : ''}</section>
+    <section class="card"><h2>${t.icon} ${h(t.unit)} · ${h(t.title)}</h2>${t.kind === 'test' ? `<p>Part 2 – ${h(t.topics.find(x => x.key === sub.chosenTopic)?.title || '')}</p>` : ''}<p class="muted">${kindOf(sub)} · nộp lúc ${dt(sub.createdAt)}</p>${url ? `<audio controls src="${url}"></audio>` : ''}</section>
     ${resultHtml(sub.result, t, sub)}`, { nav: studentNav() });
 }
 
@@ -690,7 +987,8 @@ async function pageTeacherScores() {
   if (tState.status === 'review') subs = subs.filter(x => !x.approved && (x.result?.needs_teacher_review || x.result?.demo));
   if (tState.status === 'approved') subs = subs.filter(x => x.approved);
   if (tState.status === 'pending') subs = subs.filter(x => !x.approved);
-  const topicOpts = (tState.grade ? topicsOf(tState.grade) : TOPICS).map(t => `<option value="${t.id}" ${tState.topic === t.id ? 'selected' : ''}>Lớp ${t.grade} · ${h(t.unit)}. ${h(t.title)}</option>`).join('');
+  const testOpts = (tState.grade ? testsOf(tState.grade) : SPEAKING_TESTS).map(t => `<option value="${t.id}" ${tState.topic === t.id ? 'selected' : ''}>🎤 Lớp ${t.grade} · Speaking Test ${t.no} (${h(t.term)})</option>`).join('');
+  const topicOpts = testOpts + (tState.grade ? topicsOf(tState.grade) : TOPICS).map(t => `<option value="${t.id}" ${tState.topic === t.id ? 'selected' : ''}>Lớp ${t.grade} · ${h(t.unit)}. ${h(t.title)}</option>`).join('');
   const assignOpts = assigns.filter(a => !tState.classId || a.classId === tState.classId).map(a => { const t = topicOr(a.topicId); const c = classes.find(c => c.id === a.classId); return `<option value="a:${a.id}" ${tState.topic === 'a:' + a.id ? 'selected' : ''}>📌 ${h(c?.name)} · ${h(t.unit)} ${h(t.title)}</option>`; }).join('');
 
   // HS chưa nộp (khi lọc theo bài giao)
@@ -709,8 +1007,8 @@ async function pageTeacherScores() {
   <section class="card filters">
     <label>Khối<select id="fg"><option value="">Tất cả</option>${[6, 7, 8, 9].map(g => `<option ${tState.grade === String(g) ? 'selected' : ''}>${g}</option>`).join('')}</select></label>
     <label>Lớp<select id="fc"><option value="">Tất cả</option>${classesF.map(c => `<option value="${c.id}" ${tState.classId === c.id ? 'selected' : ''}>${h(c.name)}</option>`).join('')}</select></label>
-    <label>Unit / Bài giao<select id="ft"><option value="">Tất cả</option>${assignOpts}${topicOpts}</select></label>
-    <label>Hình thức<select id="fk"><option value="">Tất cả</option><option value="exam" ${tState.kind === 'exam' ? 'selected' : ''}>🎧 Bài thi nói</option><option value="upload" ${tState.kind === 'upload' ? 'selected' : ''}>📤 Nộp video/ghi âm</option></select></label>
+    <label>Đề / Unit / Bài giao<select id="ft"><option value="">Tất cả</option>${assignOpts}${topicOpts}</select></label>
+    <label>Hình thức<select id="fk"><option value="">Tất cả</option><option value="exam" ${tState.kind === 'exam' ? 'selected' : ''}>🎧 Bài thi nói</option><option value="upload" ${tState.kind === 'upload' ? 'selected' : ''}>📤 Nộp video/ghi âm</option><option value="test" ${tState.kind === 'test' ? 'selected' : ''}>🎤 Speaking Test</option></select></label>
     <label>Trạng thái<select id="fs">
       <option value="">Tất cả</option><option value="review" ${tState.status === 'review' ? 'selected' : ''}>⚠️ Cần GV xem lại</option>
       <option value="pending" ${tState.status === 'pending' ? 'selected' : ''}>Chưa duyệt</option><option value="approved" ${tState.status === 'approved' ? 'selected' : ''}>Đã duyệt</option></select></label>
@@ -749,12 +1047,13 @@ async function pageTeacherSub(id) {
   const url = await store.getAudioUrl(sub);
   const cur = sub.teacherScores || sub.result.scores;
   const opt = (v, sel) => [0, 0.25, 0.5].map(o => `<option value="${o}" ${Number(sel) === o ? 'selected' : ''}>${fmt(o)}</option>`).join('');
-  const steps = t.warmup.length ? examSteps(t) : [];
-  const marks = sub.kind === 'exam' && sub.marks ? `<h3>⏱️ Mốc thời gian từng câu trong file ghi âm</h3><ol class="marks">${sub.marks.map((m, i) => `<li><b>${mmss(m.start)}–${mmss(m.end)}</b> · ${h(steps[i]?.label || 'Câu ' + (i + 1))}: ${h(steps[i]?.text || '')} <span class="muted">(${m.length} giây)</span></li>`).join('')}</ol>` : '';
+  const steps = t.kind === 'test' ? testSteps(t, sub.chosenTopic) : t.warmup.length ? examSteps(t) : [];
+  const marks = (sub.kind === 'exam' || sub.kind === 'test') && sub.marks ? `<h3>⏱️ Mốc thời gian từng câu trong file ghi âm</h3><ol class="marks">${sub.marks.map((m, i) => `<li><b>${mmss(m.start)}–${mmss(m.end)}</b> · ${h(steps[i]?.label || 'Câu ' + (i + 1))}: ${h(steps[i]?.text || '')} <span class="muted">(${m.length} giây)</span></li>`).join('')}</ol>` : '';
   layout(`<a class="back" href="#/t/scores">← Bảng điểm</a>
   <section class="card">
     <h2>${h(sub.studentName)} · ${h(sub.className)}</h2>
     <p>${t.icon} Lớp ${t.grade} · ${h(t.unit)} · <b>${h(t.title)}</b> · ${kindOf(sub)} · nộp lúc ${dt(sub.createdAt)}</p>
+    ${t.kind === 'test' ? `<p>Part 2 – Topic ${h(sub.chosenTopic)}: <b>${h(t.topics.find(x => x.key === sub.chosenTopic)?.prompt || '')}</b></p>` : ''}
     ${url ? `<audio controls src="${url}"></audio>` : '<p class="muted">Không lưu file âm thanh (xem transcript bên dưới).</p>'}
     ${marks}
     ${sub.result.needs_teacher_review && sub.result.review_reason ? `<p class="info warn">⚠️ AI đề nghị GV xem lại: ${h(sub.result.review_reason)}</p>` : ''}
@@ -839,21 +1138,21 @@ async function pageAssign() {
   layout(`
   <h2 class="sec">📌 Giao bài nói</h2>
   <section class="card">
-    <p class="muted">Học sinh làm <b>Bài thi nói theo lượt</b> hoặc <b>nộp video/ghi âm sẵn</b> của Unit được giao; mỗi lần nộp tính 1 lượt.</p>
+    <p class="muted">Giao <b>🎤 Speaking Test</b> (thi 3 phần) hoặc một <b>Unit</b> (bài thi nói theo lượt / nộp video). Mỗi lần nộp tính 1 lượt.</p>
     ${classes.length ? `<form id="na" class="filters">
       <label>Lớp<select name="classId" id="acl">${classes.map(c => `<option value="${c.id}" data-g="${c.grade}">${h(c.name)} (khối ${c.grade})</option>`).join('')}</select></label>
-      <label class="grow">Unit<select name="topicId" id="atp"></select></label>
+      <label class="grow">Bài giao<select name="topicId" id="atp"></select></label>
       <label>Hạn nộp<input type="date" name="due"></label>
       <label>Số lần được nộp<input type="number" name="max" min="1" max="10" value="2"></label>
       <button class="btn primary">Giao bài</button></form>` : '<p>Cô cần <a href="#/t/classes">tạo lớp</a> trước.</p>'}
   </section>
   <section class="card"><h3>Các bài đã giao</h3>
-    <div class="tbl-wrap"><table><thead><tr><th>Lớp</th><th>Unit</th><th>Hạn nộp</th><th>Lượt nộp</th><th>Đã nộp</th><th></th></tr></thead><tbody>
+    <div class="tbl-wrap"><table><thead><tr><th>Lớp</th><th>Bài giao</th><th>Hạn nộp</th><th>Lượt nộp</th><th>Đã nộp</th><th></th></tr></thead><tbody>
     ${assigns.map(a => { const c = classes.find(x => x.id === a.classId); const t = topicOr(a.topicId); const n = new Set(subs.filter(s => s.assignmentId === a.id).map(s => s.studentId)).size;
       return `<tr><td>${h(c?.name)}</td><td>${t.icon} ${h(t.unit)}. ${h(t.title)}</td><td>${a.due ? new Date(a.due).toLocaleDateString('vi-VN') : '—'}</td><td>${a.maxAttempts}</td><td>${n} HS</td>
       <td><button class="link" data-act="viewAssign" data-arg="${a.id}">Xem điểm</button> · <button class="link" data-act="delAssign" data-arg="${a.id}">Xoá</button></td></tr>`; }).join('') || '<tr><td colspan="6" class="muted">Chưa giao bài nào.</td></tr>'}
     </tbody></table></div></section>`, { nav: teacherNav() });
-  const fill = () => { const g = $('#acl').selectedOptions[0].dataset.g; $('#atp').innerHTML = topicsOf(g).map(t => `<option value="${t.id}">${h(t.unit)}. ${h(t.title)}</option>`).join(''); };
+  const fill = () => { const g = $('#acl').selectedOptions[0].dataset.g; $('#atp').innerHTML = `<optgroup label="🎤 Speaking Test (3 phần)">${testsOf(g).map(t => `<option value="${t.id}">Speaking Test ${t.no} · ${h(t.term)} (${h(t.units)})</option>`).join('')}</optgroup><optgroup label="📚 Unit">${topicsOf(g).map(t => `<option value="${t.id}">${h(t.unit)}. ${h(t.title)}</option>`).join('')}</optgroup>`; };
   if ($('#acl')) { fill(); $('#acl').onchange = fill; }
   if ($('#na')) $('#na').onsubmit = async (e) => { e.preventDefault(); const f = e.target; await store.saveAssignment({ classId: f.classId.value, topicId: f.topicId.value, due: f.due.value, maxAttempts: Number(f.max.value) || 1 }); toast('Đã giao bài.', 'ok'); pageAssign(); };
   actions.delAssign = async (id) => { if (confirm('Xoá bài giao này? (Bài HS đã nộp vẫn giữ.)')) { await store.deleteAssignment(id); pageAssign(); } };
@@ -900,10 +1199,12 @@ async function pageSettings() {
     ${USE_FIREBASE ? '<br>⚠️ Khoá được lưu trên Firebase để máy của học sinh gọi được AI. Cô nên giới hạn khoá chỉ dùng cho địa chỉ web của app (Google Cloud Console → Credentials → Website restrictions).' : ''}</p>
     <form id="sf" class="filters">
       <label class="grow">Khoá Gemini API<input name="key" type="password" value="${h(s.geminiKey || '')}" autocomplete="off" placeholder="Dán khoá vào đây"></label>
-      <label>Mô hình<input name="model" value="${h(s.model || 'gemini-2.5-flash')}"></label>
+      <label>Mô hình<input name="model" value="${h(s.model || 'gemini-flash-latest')}"></label>
       ${USE_FIREBASE ? '' : `<label>Mã PIN giáo viên<input name="pin" value="${h(s.teacherPin || '1234')}" inputmode="numeric"></label>`}
       <button class="btn primary">Lưu cài đặt</button>
+      <button class="btn" type="button" id="chkKey">🔍 Kiểm tra khoá</button>
     </form>
+    <div id="keyMsg"></div>
     <p class="muted">Trạng thái: ${s.geminiKey ? '✅ Đã có khoá – app chấm thật.' : '⚠️ Chưa có khoá – app trả kết quả mẫu.'} · Lưu dữ liệu: ${USE_FIREBASE ? 'Firebase (dùng chung)' : 'Chế độ thử (trên máy này)'}</p>
   </section>
   ${USE_FIREBASE ? `<section class="card">
@@ -915,7 +1216,7 @@ async function pageSettings() {
   </section>` : ''}
   <section class="card">
     <h3>🔊 Audio câu hỏi</h3>
-    <p class="muted">Mặc định máy tự đọc câu hỏi bằng giọng tiếng Anh của trình duyệt. Muốn dùng giọng thật, cô đặt file mp3 vào thư mục <code>public/audio/</code>, đặt tên theo mẫu <code>g6-01-q1.mp3</code> … <code>g6-01-q6.mp3</code> (lớp 6, Unit 1, câu 1–6) và <code>extra.mp3</code> cho câu “${h(EXTRA_INTRO)}”.</p>
+    <p class="muted">Câu hỏi nào đã có file giọng đọc Gemini (tạo bằng lệnh <code>node tools/make-audio.mjs</code>, xem HUONG DAN.md) thì app phát file đó; câu chưa có file thì máy tự đọc bằng giọng tiếng Anh của trình duyệt. Muốn dùng giọng của cô, cô đặt file mp3 vào thư mục <code>public/audio/</code>, đặt tên theo mẫu <code>g6-01-q1.mp3</code> … <code>g6-01-q6.mp3</code> (lớp 6, Unit 1, câu 1–6) và <code>extra.mp3</code> cho câu “${h(EXTRA_INTRO)}”.</p>
     <button class="btn" data-act="speak" data-arg="Question 1. What is the name of your school?">🔊 Nghe thử giọng đọc</button>
     <button class="btn" data-act="testBeep">🔔 Nghe thử 3 tiếng tút</button>
   </section>
@@ -924,9 +1225,19 @@ async function pageSettings() {
     <div class="row"><button class="btn" data-act="seed">Tạo dữ liệu mẫu</button><button class="btn danger" data-act="reset">Xoá toàn bộ dữ liệu</button></div></section>`}`, { nav: teacherNav() });
   $('#sf').onsubmit = async (e) => {
     e.preventDefault(); const f = e.target;
-    const patch = { geminiKey: f.key.value.trim(), model: f.model.value.trim() || 'gemini-2.5-flash' };
+    const patch = { geminiKey: f.key.value.trim(), model: f.model.value.trim() || 'gemini-flash-latest' };
     if (f.pin) patch.teacherPin = f.pin.value.trim() || '1234';
     await store.saveSettings(patch); toast('Đã lưu cài đặt.', 'ok'); pageSettings();
+  };
+  $('#chkKey').onclick = async () => {
+    const f = $('#sf'); const box = $('#keyMsg');
+    box.innerHTML = '<div class="loading"><span class="spin"></span> Đang hỏi thử Gemini…</div>';
+    try {
+      const r = await checkGeminiKey(f.key.value.trim(), f.model.value.trim() || 'gemini-flash-latest');
+      if (!r.ok) { box.innerHTML = `<p class="info err">❌ ${h(r.msg)}</p>`; return; }
+      if (r.changed) f.model.value = r.use;
+      box.innerHTML = `<p class="info ok">✅ ${h(r.msg)}${r.changed ? ' Mô hình cũ không còn dùng được nên app đã điền mô hình mới – cô bấm <b>Lưu cài đặt</b>.' : ''}</p>`;
+    } catch (err) { box.innerHTML = `<p class="info err">❌ Không kết nối được Gemini: ${h(err.message)}</p>`; }
   };
   if (USE_FIREBASE) {
     const renderTeachers = async () => {
@@ -995,6 +1306,8 @@ async function router() {
       if (!s || s.role !== 'student') return go('#/s/login');
       if (parts[1] === 'home') return await pageStudentHome();
       if (parts[1] === 'topic') return await pageTopic(parts[2], params);
+      if (parts[1] === 'tests') return await pageTests();
+      if (parts[1] === 'test') return await pageSpeakingTest(parts[2], params);
       if (parts[1] === 'scores') return await pageStudentScores();
       if (parts[1] === 'sub') return await pageStudentSub(parts[2]);
       return go('#/s/home');

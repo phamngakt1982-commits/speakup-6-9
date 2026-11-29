@@ -147,6 +147,40 @@ export function playPrompt(key, text) {
   });
 }
 
+// 1 tiếng "tút" dài báo hết giờ
+export function longBeep(sec = 0.9) {
+  return new Promise((resolve) => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const o = ctx.createOscillator(); const g = ctx.createGain(); const s = ctx.currentTime + 0.05;
+      o.type = 'square'; o.frequency.value = 660;
+      g.gain.setValueAtTime(0.0001, s); g.gain.exponentialRampToValueAtTime(0.25, s + 0.03);
+      g.gain.setValueAtTime(0.25, s + sec - 0.08); g.gain.exponentialRampToValueAtTime(0.0001, s + sec);
+      o.connect(g).connect(ctx.destination); o.start(s); o.stop(s + sec + 0.05);
+      setTimeout(() => { ctx.close(); resolve(); }, sec * 1000 + 200);
+    } catch { resolve(); }
+  });
+}
+
+// Nhạc chúc mừng ngắn khi hoàn thành bài thi
+export function fanfare() {
+  return new Promise((resolve) => {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const notes = [523, 659, 784, 1047, 784, 1047];
+      const t0 = ctx.currentTime + 0.05;
+      notes.forEach((f, i) => {
+        const o = ctx.createOscillator(); const g = ctx.createGain();
+        const s = t0 + i * 0.16; const d = i === notes.length - 1 ? 0.6 : 0.15;
+        o.type = 'triangle'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, s); g.gain.exponentialRampToValueAtTime(0.3, s + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, s + d);
+        o.connect(g).connect(ctx.destination); o.start(s); o.stop(s + d + 0.05);
+      });
+      setTimeout(() => { ctx.close(); resolve(); }, notes.length * 160 + 700);
+    } catch { resolve(); }
+  });
+}
+
 // 3 tiếng "tút" trước khi trả lời
 export function beeps(n = 3) {
   return new Promise((resolve) => {

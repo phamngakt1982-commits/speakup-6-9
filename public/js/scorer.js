@@ -72,6 +72,10 @@ const SCHEMA = {
       type: 'ARRAY', description: 'one item per question of the test, in order',
       items: { type: 'OBJECT', properties: { no: { type: 'NUMBER' }, answered: { type: 'BOOLEAN' }, transcript: { type: 'STRING' }, comment_vi: { type: 'STRING' } }, required: ['no', 'answered', 'comment_vi'] }
     },
+    per_part: {
+      type: 'ARRAY', description: 'Speaking Test only: one item for each of Part 1, 2 and 3',
+      items: { type: 'OBJECT', properties: { part: { type: 'NUMBER' }, comment_vi: { type: 'STRING' }, improve_vi: { type: 'STRING' } }, required: ['part', 'comment_vi', 'improve_vi'] }
+    },
     errors: { type: 'ARRAY', items: ERR_ITEMS },
     tips: { type: 'ARRAY', items: { type: 'STRING' } },
     sample_answer: { type: 'STRING' },
@@ -84,6 +88,20 @@ const SCHEMA = {
 const fmtS = (s) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
 function testBlock(topic, ctx) {
+  if (ctx?.kind === 'test' && ctx.steps) {
+    return `TEST FORMAT (3-part Speaking Test). The recording contains the student's answers ONLY, one after another, separated by about 1 second of silence. The app played the questions (they are NOT in the recording):
+${ctx.steps.map((s, i) => {
+    const m = ctx.marks?.[i];
+    return `- ${s.label} (max ${fmtS(s.max)}): "${s.text}"${s.points ? ` Guiding points: ${s.points.join(' | ')}` : ''}${m ? ` → answer at ${fmtS(m.start)}–${fmtS(m.end)} (${m.length}s)` : ''}`;
+  }).join('\n')}
+Part 1 (Introduction): short personal answers (1–3 sentences each are fine).
+Part 2 (Topic talk, chosen by the student from two topics): the MOST important part – a long turn that should cover the guiding points with reasons and examples.
+Part 3 (Discussion): extended answers about the same topic; each answer should give an opinion plus a reason or example.
+Score the 4 criteria for the WHOLE test (all three parts together).
+Fill per_question with one item for each answer, in order (no = 1, 2, 3, … across the whole test): answered=false if the student said nothing relevant; transcript of that answer; a short Vietnamese comment.
+Fill per_part with exactly 3 items (part 1, 2, 3): comment_vi = 2–3 Vietnamese sentences on how well the student did in that part; improve_vi = 1–2 concrete Vietnamese suggestions to do better in that part next time.
+sample_answer: a model Part 2 talk for the chosen topic.`;
+  }
   if (ctx?.kind === 'exam' && ctx.steps) {
     return `TEST FORMAT (turn-based speaking test). The recording contains the student's answers ONLY, one after another, separated by about 1 second of silence. The questions were played to the student by the app (they are NOT in the recording):
 ${ctx.steps.map((s, i) => {
@@ -108,7 +126,7 @@ Listen to the attached audio recording of a Grade ${topic.grade} student and ass
 
 STUDENT LEVEL: Grade ${topic.grade}, textbook "Tiếng Anh ${topic.grade} – Global Success". Target CEFR level: ${g.target}.
 Judge the student against what is expected of a Grade ${topic.grade} student, NOT against adult or native standards.
-UNIT ${topic.no}: ${topic.title}
+${topic.kind === 'test' ? `SPEAKING TEST ${topic.testNo} (${topic.units}) · chosen topic from Unit ${topic.no}: ${topic.title}` : `UNIT ${topic.no}: ${topic.title}`}
 TARGET GRAMMAR: ${topic.grammar}
 SUGGESTED VOCABULARY: ${topic.vocab.join(', ')}
 Expected length of the topic talk: about ${g.minSec}–${g.maxSec} seconds or more. Total length of the recording: ${Math.round(duration)} seconds.
@@ -122,7 +140,7 @@ INSTRUCTIONS
 - general_comment: 3–4 encouraging sentences in simple English, strengths first, then what to improve. general_comment_vi: the same idea in Vietnamese.
 - detailed_comments: for each criterion, 2–3 specific sentences in English with evidence from the transcript, followed by a short Vietnamese explanation in brackets.
 - errors: the most important mistakes that must be corrected (max 10): what the student said, the correct version, a short explanation in Vietnamese, the type ("phát âm", "ngữ pháp", "từ vựng" or "nội dung"); for pronunciation errors add the correct IPA.
-- tips: 2–4 concrete tips (in Vietnamese) for next time.
+- tips: 2–4 concrete tips (in Vietnamese) on how to improve in the next speaking test.
 - sample_answer: a short model topic talk at Grade ${topic.grade} level (${g.target}), about ${Math.round(g.maxSec * 1.6)} words.
 - needs_teacher_review = true if you are unsure (poor audio, possible reading from a script, very short answer).
 - Never be rude; never compare the student with others.
@@ -137,30 +155,111 @@ export function normalise(r) {
   const scores = {};
   CRITERIA.forEach(c => { scores[c.key] = r.is_valid_answer === false ? 0 : snap(s[c.key]); });
   const total = CRITERIA.reduce((a, c) => a + scores[c.key], 0);
-  return { ...r, scores, total_2: Math.round(total * 100) / 100, errors: r.errors || [], tips: r.tips || [], per_question: r.per_question || [] };
+  return { ...r, scores, total_2: Math.round(total * 100) / 100, errors: r.errors || [], tips: r.tips || [], per_question: r.per_question || [], per_part: r.per_part || [] };
 }
 
 // ------------------------------------------------------------------ gọi Gemini
+const API = 'https://generativelanguage.googleapis.com/v1beta';
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Danh sách mô hình Gemini mà khoá này dùng được (để tự đổi khi mô hình cũ bị Google ngừng)
+export async function listGeminiModels(key) {
+  const res = await fetch(`${API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key } });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw keyError(res.status, j.error?.message);
+  return (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => m.name.replace(/^models\//, '')).filter(n => /^gemini/.test(n));
+}
+// Chọn mô hình "flash" mới nhất (bỏ bản tts / image / lite / preview), trừ các mô hình đã thử
+export function bestFlash(names, avoid = []) {
+  const skip = new Set([].concat(avoid));
+  // Flash trước (chấm tốt hơn, gói miễn phí ~20 bài/ngày mỗi mô hình), hết lượt thì sang Flash Lite (~500 bài/ngày)
+  const ok = names.filter(n => !skip.has(n) && /^gemini-\d/.test(n) && /-flash(-lite)?$/.test(n));
+  const ver = (n) => parseFloat((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+  ok.sort((a, b) => (/lite/.test(a) - /lite/.test(b)) || ver(b) - ver(a));
+  return ok[0] || (!skip.has('gemini-flash-latest') && names.includes('gemini-flash-latest') ? 'gemini-flash-latest' : '');
+}
+function keyError(status, msg = '') {
+  let vi;
+  if (/API key not valid|API_KEY_INVALID/i.test(msg) || status === 401) vi = 'Khoá Gemini không đúng. Cô kiểm tra lại khoá trong mục Cài đặt.';
+  else if (status === 403) vi = 'Khoá Gemini bị chặn (chưa bật Gemini API hoặc giới hạn trang web chưa đúng).';
+  else if (status === 429) vi = 'Đã dùng hết lượt chấm miễn phí của Gemini trong lúc này. Em đợi vài phút rồi bấm chấm lại nhé.';
+  else if (status >= 500) vi = 'Máy chủ Gemini đang bận.';
+  else vi = 'Gemini báo lỗi.';
+  const e = new Error(`${vi}${msg ? ' (' + msg + ')' : ''}`); e.status = status; return e;
+}
+
+// Google báo mô hình đã ngừng ("no longer available", "not found"…) → đổi mô hình
+const isRetired = (status, msg = '') => status === 404 || /not found|not supported|no longer available|deprecated|has been (shut ?down|retired)/i.test(msg);
+const suggested = (msg = '') => (msg.match(/use models\/(gemini-[\w.-]+)/i) || [])[1] || '';
+const isBusy = (status) => status === 429 || status >= 500;
+
+// Gửi 1 yêu cầu; nếu mô hình bị ngừng hoặc đang quá tải thì tự chuyển sang mô hình flash khác.
+let autoModel = null; // mô hình đã chạy được gần nhất (dùng lại cho các lần sau)
+let modelList = null;
+async function generate(key, startModel, body, { tries = 10, timeout = 300000 } = {}) {
+  let model = startModel; const tried = []; let lastErr;
+  const others = async () => (modelList ||= await listGeminiModels(key).catch(() => []));
+  for (let attempt = 0; attempt < tries; attempt++) {
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), timeout);
+    try {
+      const res = await fetch(`${API}/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, body, signal: ctl.signal
+      });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok) { autoModel = model; return { j, model }; }
+      const msg = j.error?.message || '';
+      lastErr = keyError(res.status, msg);
+      if (res.status === 401 || res.status === 403 || /API key/i.test(msg)) { lastErr.fatal = true; break; }
+      tried.push(model);
+      if (isRetired(res.status, msg) || isBusy(res.status)) {
+        const alt = (isRetired(res.status, msg) && suggested(msg)) || bestFlash(await others(), tried);
+        if (alt && !tried.includes(alt)) { model = alt; if (isBusy(res.status)) await sleep(1000); continue; }
+        if (isBusy(res.status)) { tried.length = 0; await sleep(res.status === 429 ? 10000 : 4000); continue; }
+      }
+      if (res.status === 400) { lastErr.fatal = true; break; }
+    } catch (e) {
+      // treo / mất mạng → thử mô hình khác
+      lastErr = e.name === 'AbortError' ? new Error('Gemini trả lời quá lâu.') : e;
+      tried.push(model);
+      const alt = bestFlash(await others(), tried);
+      if (alt) model = alt; else tried.length = 0;
+      await sleep(1000);
+    } finally { clearTimeout(timer); }
+  }
+  throw lastErr || new Error('Không gọi được Gemini.');
+}
+
 async function callGemini(settings, prompt, wav, schema) {
-  const body = {
+  const body = JSON.stringify({
     contents: [{ role: 'user', parts: [{ text: prompt }, { inline_data: { mime_type: 'audio/wav', data: await blobToBase64(wav) } }] }],
     generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema: schema }
-  };
-  const model = settings.model || 'gemini-2.5-flash';
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  });
   let lastErr;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let round = 0; round < 2; round++) {
     try {
-      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.geminiKey }, body: JSON.stringify(body) });
-      const j = await res.json();
-      if (!res.ok) throw new Error(j.error?.message || ('Lỗi ' + res.status));
+      const { j, model } = await generate(settings.geminiKey, autoModel || settings.model || 'gemini-flash-latest', body);
       const text = j.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+      if (!text) throw new Error(j.promptFeedback?.blockReason ? 'Gemini từ chối nội dung (' + j.promptFeedback.blockReason + ').' : 'Gemini trả về rỗng.');
       return { parsed: JSON.parse(text), model };
-    } catch (e) { lastErr = e; }
+    } catch (e) { lastErr = e; if (e.fatal) break; }
   }
-  const err = new Error('Hệ thống chấm đang bận, em thử lại sau ít phút nhé. (' + (lastErr?.message || '') + ')');
-  err.retryable = true;
+  const err = new Error(lastErr?.fatal ? lastErr.message : 'Hệ thống chấm đang bận, em bấm chấm lại sau ít phút nhé. (' + (lastErr?.message || '') + ')');
+  err.retryable = !lastErr?.fatal;
   throw err;
+}
+
+// Nút "Kiểm tra khoá" trong Cài đặt: thử khoá + mô hình bằng 1 câu hỏi rất ngắn
+export async function checkGeminiKey(key, model) {
+  if (!key) return { ok: false, msg: 'Chưa dán khoá.' };
+  let models;
+  try { models = await listGeminiModels(key); } catch (e) { return { ok: false, msg: e.message }; }
+  modelList = models;
+  const start = models.includes(model) ? model : bestFlash(models);
+  try {
+    const { model: use } = await generate(key, start, JSON.stringify({ contents: [{ parts: [{ text: 'Reply with the single word: OK' }] }] }), { tries: 6, timeout: 25000 });
+    return { ok: true, use, models, changed: use !== model, msg: `Khoá dùng tốt với mô hình ${use}.` };
+  } catch (e) { return { ok: false, msg: e.message, models }; }
 }
 
 function tooQuiet(duration, rms, minSec) {
@@ -188,7 +287,7 @@ export async function scoreSpeech({ wav, duration, rms, topic, settings, ctx }) 
 function demoResult(topic, duration, ctx) {
   const g = GRADES[topic.grade];
   const enough = duration >= g.minSec;
-  const per = ctx?.kind === 'exam' ? (ctx.steps || []).map((s, i) => ({ no: s.no, answered: (ctx.marks?.[i]?.length || 0) >= 2, transcript: '', comment_vi: (ctx.marks?.[i]?.length || 0) >= 2 ? 'Kết quả mẫu: em đã trả lời câu này.' : 'Kết quả mẫu: em chưa trả lời câu này.' })) : [];
+  const per = ctx?.kind === 'exam' || ctx?.kind === 'test' ? (ctx.steps || []).map((s, i) => ({ no: ctx.kind === 'test' ? i + 1 : s.no, answered: (ctx.marks?.[i]?.length || 0) >= 2, transcript: '', comment_vi: (ctx.marks?.[i]?.length || 0) >= 2 ? 'Kết quả mẫu: em đã trả lời câu này.' : 'Kết quả mẫu: em chưa trả lời câu này.' })) : [];
   return {
     ...normalise({
       is_valid_answer: true,
@@ -204,12 +303,13 @@ function demoResult(topic, duration, ctx) {
         fluency: 'You speak quite smoothly with a few pauses. (Em nói khá trôi chảy, còn vài chỗ ngập ngừng.)'
       },
       per_question: per,
+      per_part: ctx?.kind === 'test' ? [1, 2, 3].map(p => ({ part: p, comment_vi: `Kết quả mẫu: nhận xét cho Part ${p} sẽ hiện ở đây khi có khoá Gemini.`, improve_vi: 'Kết quả mẫu: gợi ý cách làm tốt hơn ở phần này.' })) : [],
       errors: [
         { said: 'She go to school by bike.', correct: 'She goes to school by bike.', explanation_vi: 'Chủ ngữ ngôi thứ ba số ít, động từ thêm -es.', type: 'ngữ pháp' },
         { said: 'interesting /ɪnˈtrestɪŋ/', correct: 'interesting', explanation_vi: 'Trọng âm rơi vào âm tiết đầu.', type: 'phát âm', ipa: '/ˈɪntrəstɪŋ/' }
       ],
       tips: ['Dùng từ nối: first, then, finally.', 'Trả lời đủ các ý gợi ý của câu 4.', 'Luyện đọc to từ vựng gợi ý trước khi nói.'],
-      sample_answer: topic.starter + ' …',
+      sample_answer: (topic.starter || topic.title || '') + ' …',
       needs_teacher_review: true, review_reason: 'Kết quả mẫu – chưa có khoá Gemini.'
     }),
     demo: true, duration_seconds: Math.round(duration)

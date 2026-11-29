@@ -285,3 +285,27 @@ label.inline select{width:auto}
 }
 
 [hidden]{display:none !important}
+
+/* ---------- Speaking Test 3 phần ---------- */
+.st-promo{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;background:linear-gradient(120deg,#FFF7D6,var(--pr2))}
+.st-promo h2{margin:0}
+.st-parts{display:flex;gap:6px;flex-wrap:wrap}
+.st-parts span{padding:6px 12px;border-radius:999px;font-weight:700;font-size:.88rem;background:var(--s1);border:2px solid var(--bd);color:var(--mu)}
+.st-parts span.done{background:var(--okbg);border-color:var(--ok);color:var(--ok)}
+.st-parts span.cur{background:var(--grad);border-color:transparent;color:#fff}
+.st-choose{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:8px 0}
+.st-topic{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:8px;padding:16px 18px;border-radius:16px;background:#FFF7D6;border:2px solid var(--b2);transition:transform .15s,box-shadow .15s}
+.st-topic:hover,.st-topic:focus-visible{transform:translateY(-3px);box-shadow:var(--sh);border-color:var(--pr)}
+.st-topic b{font-size:1.08rem}
+.st-topic ul{margin:0;padding-left:20px;color:var(--mu);font-size:.93rem}
+.st-topic .btn{align-self:flex-start;margin-top:auto}
+.st-key{font-weight:800;color:var(--pr-d);text-transform:uppercase;letter-spacing:.06em;font-size:.8rem}
+.small{font-size:.85rem}
+.timeup{position:fixed;inset:0;z-index:9999;display:grid;place-items:center;background:rgba(59,26,5,.55);animation:tu-in .25s ease-out}
+.timeup-box{background:#fff;border-radius:24px;padding:28px 40px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.3);max-width:calc(100vw - 32px)}
+.timeup-box h2{font-size:2.4rem;color:#E8461A;margin:6px 0;letter-spacing:.04em}
+.timeup-box p{font-size:1.15rem;font-weight:700;margin:0}
+.alarm{width:120px;height:120px;animation:tu-shake .45s ease-in-out 4}
+@keyframes tu-in{from{opacity:0}to{opacity:1}}
+@keyframes tu-shake{0%,100%{transform:rotate(0)}25%{transform:rotate(-12deg)}75%{transform:rotate(12deg)}}
+@media (prefers-reduced-motion:reduce){.alarm,.timeup{animation:none}}

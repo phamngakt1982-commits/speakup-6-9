@@ -12,9 +12,21 @@ App luyện nói và chấm bài nói tiếng Anh lớp 6–9 (SGK Global Succes
 ## 2. Bật AI chấm thật (Gemini)
 1. Vào **aistudio.google.com** → đăng nhập Google → **Get API key** → **Create API key**.
 2. Trong app: **Giáo viên → Cài đặt** → dán khoá → **Lưu cài đặt**.
-3. Khi chưa có khoá, app chỉ trả **KẾT QUẢ MẪU** (có ghi chú rõ), không phải điểm thật.
+3. Bấm **🔍 Kiểm tra khoá**: app hỏi thử Gemini. Nếu mô hình đang ghi đã bị Google ngừng, app tự điền mô hình mới → bấm **Lưu cài đặt** lần nữa.
+4. Khi chưa có khoá, app chỉ trả **KẾT QUẢ MẪU** (có ghi chú rõ), không phải điểm thật.
 
 Khoá là thông tin riêng của cô: không gửi cho ai, không đăng lên mạng.
+
+**Giới hạn gói miễn phí** (xem tại aistudio.google.com → Rate Limit): mỗi mô hình Gemini Flash chấm khoảng **20 bài/ngày**, mỗi mô hình Flash **Lite** khoảng **500 bài/ngày**. App dùng Flash trước (chấm kĩ hơn), hết lượt thì tự sang Flash Lite (chấm nhanh hơn, ít khắt khe hơn). Mọi khoá trong cùng một dự án dùng chung hạn mức này. Nếu cả trường dùng nhiều, cô bấm **Set up billing** trong AI Studio (trả theo mức dùng, mỗi bài tốn rất ít; xem giá tại ai.google.dev/pricing).
+
+Khi chấm, app tự thử lại nếu Gemini bận, và tự đổi sang mô hình Gemini mới nếu mô hình cũ không còn. Nếu vẫn không chấm được (ví dụ hết lượt miễn phí), bài ghi âm của học sinh **được giữ lại** và có nút **🔁 Mark again** để chấm lại, không phải thi lại.
+
+### Giọng đọc thật cho câu hỏi (Gemini đọc)
+Mở Terminal trong thư mục app, gõ (app tự lấy khoá Gemini cô đã lưu trong Cài đặt):
+```
+node tools/make-audio.mjs
+```
+App tạo file mp3 trong `public/audio/` cho mọi câu hỏi (đề Speaking Test trước, rồi 48 Unit). Gói miễn phí chỉ cho khoảng 10 lượt đọc mỗi ngày cho mỗi mô hình đọc, nên mỗi ngày chỉ tạo được vài chục file; hôm sau chạy lại lệnh đó, app làm tiếp phần còn thiếu. Mỗi file làm xong, app cho Gemini nghe lại và so với câu gốc, đọc sai thì tự đọc lại. Xong thì đưa lên mạng như bình thường. Câu nào chưa có file mp3 thì máy vẫn tự đọc.
 
 ## 3. Cho cả trường dùng chung (Firebase)
 1. Vào **console.firebase.google.com** → **Add project** (tạo dự án, ví dụ `speakup-kienminh`).
@@ -60,3 +72,11 @@ Lưu file âm thanh lên mạng: cần bật **Storage** và gói **Blaze** (tr�
 - Giáo viên mới mở link app → **Giáo viên** → bấm **“Lần đầu vào app? Tạo mật khẩu”** → nhập email của mình, tự đặt mật khẩu 6 chữ số.
 - Quên mật khẩu: nhập email → **Quên mật khẩu?** → mở thư Firebase gửi về để đặt lại.
 - Tiêu chí chấm: file **`public/js/scorer.js`** (mục `RUBRIC`).
+
+## 7. Speaking Test (thi nói 3 phần)
+- Học sinh vào **🎤 Speaking Test** → chọn đề (mỗi khối 4 đề: giữa/cuối học kì I, giữa/cuối học kì II).
+- **Part 1** Introduction: 2 câu hỏi về bản thân (tối đa 1 phút/câu) · **Part 2** Topic: chọn 1 trong 2 topic, 1 phút chuẩn bị, nói tối đa 5 phút (hết giờ có tiếng tút + hình "TIME IS UP") · **Part 3** Discussion: 3 câu hỏi về topic đã chọn (tối đa 1 phút/câu). Hết bài có tiếng tút, nhạc chúc mừng và hình "TIME IS UP".
+- Chấm /2 điểm (4 tiêu chí × 0,5), có nhận xét từng phần và hướng khắc phục. Xem lại ở **HS xem điểm**.
+- GV giao đề ở **Giao bài** (mục "🎤 Speaking Test"), xem điểm ở **GV xem điểm** (lọc Hình thức = Speaking Test).
+- Sửa câu hỏi: file **`public/js/tests.js`**. Toàn bộ đề xem nhanh ở file **`DE SPEAKING TEST 6-9.md`**.
+- Giọng thật: đặt mp3 vào `public/audio/` theo tên ghi ở đầu file `tests.js`.

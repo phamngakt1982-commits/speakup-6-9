@@ -9,6 +9,8 @@
 // với tên  <mã unit>-q<số câu>.mp3  (ví dụ: g6-01-q1.mp3 … g6-01-q6.mp3, và extra.mp3 cho câu
 // "Now answer the extra questions."). App tự dùng file mp3 nếu có, không có thì máy tự đọc.
 
+import { SPEAKING_TESTS } from './tests.js';
+
 export const GRADES = {
   6: { target: 'A1–A2', targetLevel: 'A1', minSec: 30, maxSec: 60, color: '#2f80ed' },
   7: { target: 'A2', targetLevel: 'A2', minSec: 45, maxSec: 75, color: '#8e44ad' },
@@ -374,7 +376,7 @@ export const TOPICS = [
 ];
 
 export function topicsOf(grade) { return TOPICS.filter(t => t.grade === Number(grade)); }
-export function topicById(id) { return TOPICS.find(t => t.id === id); }
+export function topicById(id) { return TOPICS.find(t => t.id === id) || SPEAKING_TESTS.find(t => t.id === id); }
 
 // Danh sách 6 câu của bài thi nói theo lượt
 export function examSteps(t) {
