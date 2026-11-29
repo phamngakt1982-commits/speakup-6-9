@@ -28,10 +28,10 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/sessions/$(request.auth.uid)).data.studentId;
     }
 
-    // Cài đặt chung (khoá Gemini, mô hình): mọi người đã vào app được đọc, chỉ GV được sửa
+    // Cài đặt chung (khoá Gemini, mô hình): mọi người đã vào app được đọc, chỉ GV quản trị được sửa
     match /settings/{id} {
       allow get: if signedIn();
-      allow write: if isTeacher();
+      allow write: if isAdmin();
     }
 
     // Phiên học sinh: mỗi máy tự ghi phiên của mình

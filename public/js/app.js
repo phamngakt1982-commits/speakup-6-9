@@ -1191,19 +1191,25 @@ async function pageStats() {
 async function pageSettings() {
   const s = await store.getSettings();
   const me = getSession() || {};
+  const canEdit = !USE_FIREBASE || me.admin; // chỉ GV quản trị đổi được khoá Gemini / mô hình
   layout(`
   <h2 class="sec">⚙️ Cài đặt</h2>
-  <section class="card">
+  ${canEdit ? '' : `<section class="card">
+    <h3>🤖 Khoá Gemini (AI chấm bài)</h3>
+    <p>Trạng thái: ${s.geminiKey ? '✅ Đã có khoá – app chấm thật.' : '⚠️ Chưa có khoá – app trả kết quả mẫu.'} · Mô hình: <b>${h(s.model || '')}</b></p>
+    <p class="muted">🔒 Chỉ giáo viên quản trị mới đổi được khoá Gemini và mô hình. Nếu app báo lỗi chấm bài, cô báo giáo viên quản trị nhé.</p>
+  </section>`}
+  <section class="card" ${canEdit ? '' : 'hidden'}>
     <h3>🤖 Khoá Gemini (để AI chấm bài thật)</h3>
     <p class="muted">Tạo khoá miễn phí tại <b>aistudio.google.com → Get API key</b>, rồi dán vào đây. Khi chưa có khoá, app chỉ trả <b>kết quả mẫu</b> để xem giao diện.
     ${USE_FIREBASE ? '<br>⚠️ Khoá được lưu trên Firebase để máy của học sinh gọi được AI. Cô nên giới hạn khoá chỉ dùng cho địa chỉ web của app (Google Cloud Console → Credentials → Website restrictions).' : ''}</p>
-    <form id="sf" class="filters">
+    ${canEdit ? `<form id="sf" class="filters">
       <label class="grow">Khoá Gemini API<input name="key" type="password" value="${h(s.geminiKey || '')}" autocomplete="off" placeholder="Dán khoá vào đây"></label>
       <label>Mô hình<input name="model" value="${h(s.model || 'gemini-flash-lite-latest')}"></label>
       ${USE_FIREBASE ? '' : `<label>Mã PIN giáo viên<input name="pin" value="${h(s.teacherPin || '1234')}" inputmode="numeric"></label>`}
       <button class="btn primary">Lưu cài đặt</button>
       <button class="btn" type="button" id="chkKey">🔍 Kiểm tra khoá</button>
-    </form>
+    </form>` : ''}
     <div id="keyMsg"></div>
     <p class="muted">Trạng thái: ${s.geminiKey ? '✅ Đã có khoá – app chấm thật.' : '⚠️ Chưa có khoá – app trả kết quả mẫu.'} · Lưu dữ liệu: ${USE_FIREBASE ? 'Firebase (dùng chung)' : 'Chế độ thử (trên máy này)'}</p>
   </section>
@@ -1223,13 +1229,13 @@ async function pageSettings() {
   ${USE_FIREBASE ? '' : `<section class="card"><h3>🧪 Dữ liệu thử</h3>
     <p>Tạo 1 lớp mẫu (9A1, 5 học sinh, 1 bài giao, vài bài đã chấm) để cô bấm thử các trang.</p>
     <div class="row"><button class="btn" data-act="seed">Tạo dữ liệu mẫu</button><button class="btn danger" data-act="reset">Xoá toàn bộ dữ liệu</button></div></section>`}`, { nav: teacherNav() });
-  $('#sf').onsubmit = async (e) => {
+  if ($('#sf')) $('#sf').onsubmit = async (e) => {
     e.preventDefault(); const f = e.target;
     const patch = { geminiKey: f.key.value.trim(), model: f.model.value.trim() || 'gemini-flash-lite-latest' };
     if (f.pin) patch.teacherPin = f.pin.value.trim() || '1234';
     await store.saveSettings(patch); toast('Đã lưu cài đặt.', 'ok'); pageSettings();
   };
-  $('#chkKey').onclick = async () => {
+  if ($('#chkKey')) $('#chkKey').onclick = async () => {
     const f = $('#sf'); const box = $('#keyMsg');
     box.innerHTML = '<div class="loading"><span class="spin"></span> Đang hỏi thử Gemini…</div>';
     try {
