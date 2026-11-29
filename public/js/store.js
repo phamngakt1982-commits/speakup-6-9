@@ -1,5 +1,5 @@
 // Lớp lưu dữ liệu: tự chọn Firebase (dùng chung) hoặc Chế độ thử (lưu trong trình duyệt).
-import { FIREBASE_CONFIG, TEACHER_EMAILS, SAVE_AUDIO_TO_CLOUD } from './config.js';
+import { FIREBASE_CONFIG, TEACHER_EMAILS, ADMIN_EMAILS, SAVE_AUDIO_TO_CLOUD } from './config.js';
 
 export const USE_FIREBASE = !!(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId);
 
@@ -119,6 +119,21 @@ async function ensureAnon() {
   return f.auth.currentUser;
 }
 const col = (name) => fb.collection(fb.db, name);
+function authError(e) {
+  const c = e && e.code || '';
+  const m = {
+    'auth/invalid-credential': 'Email hoặc mật khẩu không đúng. Nếu cô chưa từng đặt mật khẩu, bấm "Lần đầu vào app? Tạo mật khẩu".',
+    'auth/wrong-password': 'Mật khẩu không đúng.',
+    'auth/user-not-found': 'Email này chưa tạo mật khẩu. Cô bấm "Lần đầu vào app? Tạo mật khẩu".',
+    'auth/email-already-in-use': 'Email này đã có mật khẩu rồi. Cô bấm "Đăng nhập" (hoặc "Quên mật khẩu?").',
+    'auth/invalid-email': 'Email không hợp lệ.',
+    'auth/weak-password': 'Mật khẩu phải có 6 chữ số.',
+    'auth/too-many-requests': 'Nhập sai quá nhiều lần. Cô đợi vài phút rồi thử lại.',
+    'auth/operation-not-allowed': 'Firebase chưa bật đăng nhập Email/Password (Authentication → Sign-in method → Email/Password → Enable).',
+    'auth/network-request-failed': 'Không có mạng. Cô kiểm tra kết nối Internet.'
+  };
+  return new Error(m[c] || (e && e.message) || 'Có lỗi khi đăng nhập.');
+}
 const docs = (snap) => snap.docs.map(d => ({ id: d.id, ...d.data() }));
 
 const cloud = {
@@ -131,16 +146,56 @@ const cloud = {
   },
   async saveSettings(s) { await fb.setDoc(fb.doc(fb.db, 'settings', 'app'), s, { merge: true }); },
 
-  async teacherLogin() {
-    const p = new fb.GoogleAuthProvider();
-    const r = await fb.signInWithPopup(fb.auth, p);
-    const email = (r.user.email || '').toLowerCase();
-    if (!TEACHER_EMAILS.map(e => e.toLowerCase()).includes(email)) {
-      await fb.signOut(fb.auth);
-      throw new Error('Tài khoản ' + email + ' không có quyền giáo viên.');
-    }
-    return { role: 'teacher', name: r.user.displayName || email };
+  // Email có trong danh sách cố định hoặc đã được GV quản trị thêm (collection "teachers")
+  async isAllowedTeacher(email) {
+    email = String(email || '').trim().toLowerCase();
+    if (TEACHER_EMAILS.map(e => e.toLowerCase()).includes(email)) return true;
+    try { await ensureAnon(); const d = await fb.getDoc(fb.doc(fb.db, 'teachers', email)); return d.exists(); }
+    catch { return false; }
   },
+  async _asTeacher(user) {
+    const email = (user.email || '').toLowerCase();
+    if (!(await this.isAllowedTeacher(email))) {
+      await fb.signOut(fb.auth);
+      throw new Error('Email ' + email + ' chưa được cấp quyền giáo viên. Cô liên hệ giáo viên quản trị để được thêm.');
+    }
+    return { role: 'teacher', name: user.displayName || email, email, admin: ADMIN_EMAILS.map(e => e.toLowerCase()).includes(email) };
+  },
+  async teacherLogin(email, pass) {
+    email = String(email || '').trim().toLowerCase();
+    try {
+      const r = await fb.signInWithEmailAndPassword(fb.auth, email, String(pass));
+      return await this._asTeacher(r.user);
+    } catch (e) { throw authError(e); }
+  },
+  // Lần đầu vào app: giáo viên có trong danh sách tự đặt mật khẩu 6 số
+  async teacherRegister(email, pass) {
+    email = String(email || '').trim().toLowerCase();
+    if (!(await this.isAllowedTeacher(email))) throw new Error('Email ' + email + ' chưa được cấp quyền giáo viên. Cô liên hệ giáo viên quản trị để được thêm.');
+    try {
+      const r = await fb.createUserWithEmailAndPassword(fb.auth, email, String(pass));
+      return await this._asTeacher(r.user);
+    } catch (e) { throw authError(e); }
+  },
+  async teacherResetPassword(email) {
+    try { await fb.sendPasswordResetEmail(fb.auth, String(email || '').trim().toLowerCase()); }
+    catch (e) { throw authError(e); }
+  },
+  async teacherGoogleLogin() {
+    const r = await fb.signInWithPopup(fb.auth, new fb.GoogleAuthProvider());
+    return await this._asTeacher(r.user);
+  },
+  async listTeachers() {
+    const extra = docs(await fb.getDocs(col('teachers'))).map(t => ({ email: t.id, addedAt: t.addedAt, fixed: false }));
+    const fixed = TEACHER_EMAILS.map(e => ({ email: e.toLowerCase(), fixed: true }));
+    return [...fixed, ...extra.filter(t => !fixed.some(f => f.email === t.email))];
+  },
+  async addTeacher(email) {
+    email = String(email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Email không hợp lệ.');
+    await fb.setDoc(fb.doc(fb.db, 'teachers', email), { addedAt: Date.now() });
+  },
+  async removeTeacher(email) { await fb.deleteDoc(fb.doc(fb.db, 'teachers', email)); },
   async studentLogin(code) {
     const u = await ensureAnon();
     const c = String(code).trim().toUpperCase();

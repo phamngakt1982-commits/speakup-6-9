@@ -40,7 +40,7 @@ function official(sub) {
 // ------------------------------------------------------------------ khung trang
 function layout(inner, { nav = publicNav(), cover = 'slim' } = {}) {
   const s = getSession();
-  const who = s ? (s.role === 'teacher' ? '👩‍🏫 Giáo viên' : `🧑‍🎓 ${h(s.name)}<small>Lớp ${h(s.className)}</small>`) : '';
+  const who = s ? (s.role === 'teacher' ? `👩‍🏫 Giáo viên${s.email ? `<small>${h(s.email)}</small>` : ''}` : `🧑‍🎓 ${h(s.name)}<small>Lớp ${h(s.className)}</small>`) : '';
   const here = location.hash.split('?')[0] || '#/';
   const navHtml = nav.replace(/href="([^"]+)"/g, (m, href) => `${m}${here === href || (href !== '#/' && here.startsWith(href)) ? ' class="on"' : ''}`);
   root().innerHTML = `
@@ -56,7 +56,7 @@ function layout(inner, { nav = publicNav(), cover = 'slim' } = {}) {
     ${USE_FIREBASE ? '' : '<div class="demo-bar">🧪 CHẾ ĐỘ THỬ: dữ liệu chỉ lưu trên máy này. Cô điền cấu hình Firebase (file js/config.js) để cả trường dùng chung.</div>'}
     <main>${inner}</main>
     <footer class="foot"><div class="foot-in">
-      <div class="foot-brand"><b>${h(APP_INFO.brand)} · ${h(APP_INFO.appName)}</b><span>${h(APP_INFO.schoolName)} · GV ${h(APP_INFO.teacherName)}</span></div>
+      <div class="foot-brand"><b>${h(APP_INFO.brand)} · ${h(APP_INFO.appName)}</b><span>${h(APP_INFO.schoolName)}</span></div>
       <div class="foot-links"><span class="fl"><span class="fi">📘</span><span><small>Bám sách</small><b>Global Success 6–9</b></span></span>
       <span class="fl"><span class="fi">🏅</span><span><small>Chấm theo</small><b>CEFR · tổng 2 điểm</b></span></span>
       <span class="fl"><span class="fi">🤖</span><span><small>AI Speaking</small><b>Thang 10 · chuẩn bản ngữ</b></span></span></div>
@@ -116,13 +116,55 @@ function pageTeacherLogin() {
   <section class="card narrow">
     <h2>👩‍🏫 Đăng nhập giáo viên</h2>
     ${USE_FIREBASE
-      ? `<p class="muted">Đăng nhập bằng tài khoản Google của giáo viên.</p><button class="btn primary" id="g">Đăng nhập bằng Google</button>`
+      ? `<p class="muted" id="tMsg">Nhập email đã được cấp quyền và mật khẩu 6 số của cô.</p>
+         <form id="f">
+           <label>Email<input name="email" type="email" required autocomplete="username" placeholder="tenco@gmail.com"></label>
+           <label>Mật khẩu (6 chữ số)<input name="pass" type="password" required inputmode="numeric" pattern="\\d{6}" maxlength="6" autocomplete="current-password" placeholder="••••••"></label>
+           <label id="pass2Row" hidden>Nhập lại mật khẩu<input name="pass2" type="password" inputmode="numeric" pattern="\\d{6}" maxlength="6" autocomplete="new-password" placeholder="••••••"></label>
+           <button class="btn primary" id="tGo">Đăng nhập</button>
+         </form>
+         <div class="row between">
+           <button class="link" id="tMode">Lần đầu vào app? Tạo mật khẩu</button>
+           <button class="link" id="tForgot">Quên mật khẩu?</button>
+         </div>
+         <p class="muted"><button class="link" id="g">Hoặc đăng nhập bằng Google</button></p>`
       : `<p class="muted">Chế độ thử: mã PIN mặc định là <b>1234</b> (đổi trong mục Cài đặt).</p>
          <form id="f"><label>Mã PIN<input name="pin" type="password" required inputmode="numeric"></label><button class="btn primary">Đăng nhập</button></form>`}
   </section>`);
-  const done = (t) => { setSession(t); go('#/t/scores'); };
-  if (USE_FIREBASE) $('#g').onclick = async () => { try { done(await store.teacherLogin()); } catch (err) { toast(err.message, 'err'); } };
-  else $('#f').onsubmit = async (e) => { e.preventDefault(); try { done(await store.teacherLogin(e.target.pin.value)); } catch (err) { toast(err.message, 'err'); } };
+  const done = (t) => { setSession(t); toast(`Chào cô ${t.name}!`, 'ok'); go('#/t/scores'); };
+  if (!USE_FIREBASE) {
+    $('#f').onsubmit = async (e) => { e.preventDefault(); try { done(await store.teacherLogin(e.target.pin.value)); } catch (err) { toast(err.message, 'err'); } };
+    return;
+  }
+  let register = false;
+  const f = $('#f');
+  $('#tMode').onclick = () => {
+    register = !register;
+    $('#pass2Row').hidden = !register; f.pass2.required = register;
+    f.pass.autocomplete = register ? 'new-password' : 'current-password';
+    $('#tGo').textContent = register ? 'Tạo mật khẩu & vào app' : 'Đăng nhập';
+    $('#tMode').textContent = register ? '← Đã có mật khẩu? Đăng nhập' : 'Lần đầu vào app? Tạo mật khẩu';
+    $('#tMsg').innerHTML = register
+      ? 'Lần đầu vào app: nhập email đã được cấp quyền và <b>tự đặt mật khẩu gồm 6 chữ số</b>.'
+      : 'Nhập email đã được cấp quyền và mật khẩu 6 số của cô.';
+  };
+  $('#tForgot').onclick = async () => {
+    const email = f.email.value.trim();
+    if (!email) return toast('Cô nhập email trước, rồi bấm "Quên mật khẩu?".', 'err');
+    try { await store.teacherResetPassword(email); toast('Đã gửi thư đặt lại mật khẩu tới ' + email + '. Cô mở hộp thư (cả mục Thư rác) để đặt mật khẩu mới.', 'ok'); }
+    catch (err) { toast(err.message, 'err'); }
+  };
+  $('#g').onclick = async () => { try { done(await store.teacherGoogleLogin()); } catch (err) { toast(err.message, 'err'); } };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const email = f.email.value.trim(), pass = f.pass.value.trim();
+    if (!/^\d{6}$/.test(pass)) return toast('Mật khẩu phải gồm đúng 6 chữ số.', 'err');
+    if (register && pass !== f.pass2.value.trim()) return toast('Hai lần nhập mật khẩu không giống nhau.', 'err');
+    const btn = $('#tGo'); btn.disabled = true;
+    try { done(register ? await store.teacherRegister(email, pass) : await store.teacherLogin(email, pass)); }
+    catch (err) { toast(err.message, 'err'); }
+    finally { btn.disabled = false; }
+  };
 }
 
 // ------------------------------------------------------------------ lịch sử AI Speaking (lưu trên máy HS)
@@ -177,15 +219,15 @@ async function pageTopic(id, params) {
   const attemptsLeft = () => assignment ? assignment.maxAttempts - used : Infinity;
 
   layout(`
-  <a class="back" href="#/s/home">← Danh sách Unit</a>
+  <a class="back" href="#/s/home">← Unit list</a>
   <section class="card topic-head" style="--c:${g.color}">
     <div class="ic big">${t.icon}</div>
-    <div><div class="muted">Lớp ${t.grade} · ${h(t.unit)} · Mục tiêu ${g.target}</div>
+    <div><div class="muted">Grade ${t.grade} · ${h(t.unit)} · Target ${g.target}</div>
     <h2>${h(t.title)}</h2><p>${h(t.vi)}</p></div>
   </section>
   <div class="tabs big-tabs">
-    <button class="tab" data-act="tab" data-arg="exam">🎧 Bài thi nói</button>
-    <button class="tab" data-act="tab" data-arg="upload">📤 Nộp video / ghi âm sẵn</button>
+    <button class="tab" data-act="tab" data-arg="exam">🎧 Speaking Test</button>
+    <button class="tab" data-act="tab" data-arg="upload">📤 Submit a Video / Recording</button>
     <button class="tab" data-act="tab" data-arg="ai">🤖 AI Speaking</button>
   </div>
   <div class="two">
@@ -195,22 +237,22 @@ async function pageTopic(id, params) {
   <section id="result"></section>`, { nav: studentNav() });
 
   // ---------- cột trái: nội dung Unit
-  const vocabHtml = `<h3>🔤 Từ vựng gợi ý <small class="muted">(bấm để nghe)</small></h3>
+  const vocabHtml = `<h3>🔤 Useful vocabulary <small class="muted">(tap to listen)</small></h3>
       <div class="chips">${t.vocab.map(v => `<button class="chip" data-act="speak" data-arg="${h(v)}">🔊 ${h(v)}</button>`).join('')}</div>
-      <h3>📐 Ngữ pháp nên dùng</h3><p>${h(t.grammar)}</p>
-      <h3>🚀 Câu mở đầu gợi ý</h3><p class="starter">“${h(t.starter)}”</p>`;
-  const examOutline = `<h3>📋 Cấu trúc bài thi nói</h3>
+      <h3>📐 Grammar to use</h3><p>${h(t.grammar)}</p>
+      <h3>🚀 Sentence starter</h3><p class="starter">“${h(t.starter)}”</p>`;
+  const examOutline = `<h3>📋 Test structure</h3>
       <ol class="parts">
-        ${t.warmup.map((q, i) => `<li><b>Câu ${i + 1}</b> · khởi động <span class="pill grey">tối đa ${EXAM_TIME.warmup / 60} phút</span><br>${h(q)}</li>`).join('')}
-        <li><b>Câu 4 · Topic talk</b> <span class="pill">tối đa ${EXAM_TIME.topic / 60} phút</span><br>${h(t.prompt)}<ul>${t.points.map(p => `<li>${h(p)}</li>`).join('')}</ul></li>
+        ${t.warmup.map((q, i) => `<li><b>Question ${i + 1}</b> · warm-up <span class="pill grey">max ${EXAM_TIME.warmup / 60} min</span><br>${h(q)}</li>`).join('')}
+        <li><b>Question 4 · Topic talk</b> <span class="pill">max ${EXAM_TIME.topic / 60} min</span><br>${h(t.prompt)}<ul>${t.points.map(p => `<li>${h(p)}</li>`).join('')}</ul></li>
         <li class="extra-intro">🔔 “${h(EXTRA_INTRO)}”</li>
-        ${t.extra.map((q, i) => `<li><b>Câu ${5 + i}</b> · mở rộng <span class="pill grey">tối đa ${EXAM_TIME.extra / 60} phút</span><br>${h(q)}</li>`).join('')}
+        ${t.extra.map((q, i) => `<li><b>Question ${5 + i}</b> · extra <span class="pill grey">max ${EXAM_TIME.extra / 60} min</span><br>${h(q)}</li>`).join('')}
       </ol>`;
   function renderInfo() {
     if (tab === 'ai') {
-      $('#info').innerHTML = `<h3>📝 Đề bài AI Speaking</h3><p class="task">${h(t.prompt)}</p>
-        <h3>❓ Ý gợi ý</h3><ol>${t.points.map(q => `<li>${h(q)}</li>`).join('')}</ol>${vocabHtml}
-        <p class="muted">⏱️ Nên nói khoảng ${g.minSec}–${g.maxSec * 2} giây (tối đa 5 phút).</p>`;
+      $('#info').innerHTML = `<h3>📝 AI Speaking task</h3><p class="task">${h(t.prompt)}</p>
+        <h3>❓ You should talk about</h3><ol>${t.points.map(q => `<li>${h(q)}</li>`).join('')}</ol>${vocabHtml}
+        <p class="muted">⏱️ Try to speak for about ${g.minSec}–${g.maxSec * 2} seconds (max 5 minutes).</p>`;
     } else {
       $('#info').innerHTML = examOutline + vocabHtml;
     }
@@ -227,14 +269,14 @@ async function pageTopic(id, params) {
     else renderAI();
   }
   actions.tab = (x) => {
-    if (exam.running && !confirm('Em đang làm bài thi. Chuyển tab sẽ huỷ bài đang làm. Tiếp tục?')) return;
+    if (exam.running && !confirm('You are taking the test. Switching tabs will cancel it. Continue?')) return;
     stopExam(); tab = x; renderTab();
   };
 
   const quotaHtml = () => {
-    if (!assignment) return '<p class="info warn">Bài làm sẽ được chấm ngay và lưu vào sổ điểm của cô.</p>';
+    if (!assignment) return '<p class="info warn">Your work will be marked right away and saved to your teacher\'s gradebook.</p>';
     const left = attemptsLeft();
-    return `<p class="info warn">📌 Bài được giao: còn <b>${Math.max(left, 0)}</b>/${assignment.maxAttempts} lượt nộp. Bài làm được chấm ngay và lưu vào sổ điểm của cô.</p>`;
+    return `<p class="info warn">📌 Assignment: <b>${Math.max(left, 0)}</b>/${assignment.maxAttempts} attempts left. Your work will be marked right away and saved to your teacher's gradebook.</p>`;
   };
 
   // Lưu bài nộp + hiện kết quả
@@ -262,20 +304,20 @@ async function pageTopic(id, params) {
   function renderExamIntro(msg = '') {
     const left = attemptsLeft();
     $('#pane').innerHTML = `
-      <h3>🎧 Bài thi nói theo lượt</h3>
-      <p>App sẽ <b>đọc từng câu hỏi</b>. Sau <b>3 tiếng tút</b> em bắt đầu trả lời, app tự ghi âm.</p>
+      <h3>🎧 Speaking Test</h3>
+      <p>The app will <b>read each question aloud</b>. After <b>3 beeps</b>, start answering. Your answer is recorded automatically.</p>
       <ul class="rules">
-        <li>Câu 1–3: câu hỏi khởi động · mỗi câu tối đa <b>1,5 phút</b></li>
-        <li>Câu 4: nói theo chủ đề (topic talk) · tối đa <b>5 phút</b> (có 1 phút chuẩn bị, bỏ qua được)</li>
-        <li>App nói “<i>${h(EXTRA_INTRO)}</i>”, rồi câu 5–6 · mỗi câu tối đa <b>1 phút</b></li>
-        <li>Trả lời xong sớm thì bấm <b>✅ Trả lời xong</b> để sang câu tiếp.</li>
+        <li>Questions 1–3: warm-up questions · max <b>1.5 minutes</b> each</li>
+        <li>Question 4: topic talk · max <b>5 minutes</b> (1 minute to prepare, you can skip it)</li>
+        <li>The app says “<i>${h(EXTRA_INTRO)}</i>”, then Questions 5–6 · max <b>1 minute</b> each</li>
+        <li>If you finish early, click <b>✅ Done</b> to go to the next question.</li>
       </ul>
       ${quotaHtml()}
-      <label class="check"><input type="checkbox" id="hideText"> 👂 Chỉ nghe, ẩn chữ câu hỏi (giống thi thật)</label>
+      <label class="check"><input type="checkbox" id="hideText"> 👂 Listen only – hide the question text (like the real test)</label>
       ${msg}
-      <button class="btn primary wide" data-act="examStart" ${left <= 0 ? 'disabled' : ''}>🎙️ Bắt đầu bài thi</button>
-      ${left <= 0 ? '<p class="info err">Em đã dùng hết số lần nộp cho bài này.</p>' : ''}
-      <p class="muted">Dùng tai nghe để micro không thu lại giọng đọc câu hỏi. Em cho phép trình duyệt dùng micro khi được hỏi.</p>`;
+      <button class="btn primary wide" data-act="examStart" ${left <= 0 ? 'disabled' : ''}>🎙️ Start the test</button>
+      ${left <= 0 ? '<p class="info err">You have used all your attempts for this task.</p>' : ''}
+      <p class="muted">Use headphones so the microphone does not pick up the questions. Allow the browser to use your microphone when asked.</p>`;
   }
 
   function stageHtml(i, step, hide) {
@@ -284,14 +326,14 @@ async function pageTopic(id, params) {
         <div class="exam-steps">${steps.map((x, k) => `<span class="${k < i ? 'done' : k === i ? 'cur' : ''}">${x.no}</span>`).join('')}</div>
         <div class="q-card part-${step.part}">
           <div class="q-no">${h(step.label)}</div>
-          ${hide ? '<p class="q-text muted">👂 Nghe câu hỏi…</p>' : `<p class="q-text">${h(step.text)}</p>${step.points ? `<ul>${step.points.map(p => `<li>${h(p)}</li>`).join('')}</ul>` : ''}`}
+          ${hide ? '<p class="q-text muted">👂 Listen to the question…</p>' : `<p class="q-text">${h(step.text)}</p>${step.points ? `<ul>${step.points.map(p => `<li>${h(p)}</li>`).join('')}</ul>` : ''}`}
         </div>
         <div class="exam-status" id="exSt"></div>
-        <div class="countdown" id="exCd" hidden><b id="exT">${mmss(step.max)}</b><div class="bar"><i id="exBar"></i></div><small>Thời gian trả lời còn lại · tối đa ${mmss(step.max)}</small></div>
+        <div class="countdown" id="exCd" hidden><b id="exT">${mmss(step.max)}</b><div class="bar"><i id="exBar"></i></div><small>Time left to answer · max ${mmss(step.max)}</small></div>
         <div class="row">
-          <button class="btn primary" data-act="examNext" id="exNext" hidden>✅ Trả lời xong – sang câu tiếp</button>
-          <button class="btn" data-act="examSkipPrep" id="exSkip" hidden>⏭️ Bỏ qua chuẩn bị</button>
-          <button class="btn danger" data-act="examStop">✖ Dừng bài thi</button>
+          <button class="btn primary" data-act="examNext" id="exNext" hidden>✅ Done – next question</button>
+          <button class="btn" data-act="examSkipPrep" id="exSkip" hidden>⏭️ Skip preparation</button>
+          <button class="btn danger" data-act="examStop">✖ Stop the test</button>
         </div>
       </div>`;
   }
@@ -300,7 +342,7 @@ async function pageTopic(id, params) {
   function waitPrep(sec) {
     return new Promise((res) => {
       let left = sec; const btn = $('#exSkip'); btn.hidden = false;
-      status(`⏳ Chuẩn bị ý cho bài nói: còn <b id="prepT">${left}</b> giây`);
+      status(`⏳ Prepare your ideas: <b id="prepT">${left}</b> seconds left`);
       const iv = setInterval(() => { left--; const el = $('#prepT'); if (el) el.textContent = left; if (left <= 0) end(); }, 1000);
       const end = () => { clearInterval(iv); exam.skip = null; if ($('#exSkip')) $('#exSkip').hidden = true; res(); };
       exam.skip = end;
@@ -321,7 +363,7 @@ async function pageTopic(id, params) {
       rec.start().then(() => {
         const cd = $('#exCd'); if (cd) cd.hidden = false;
         const nb = $('#exNext'); if (nb) nb.hidden = false;
-        status('🔴 <b>Đang ghi âm</b> – em trả lời ngay nhé!');
+        status('🔴 <b>Recording</b> – start answering now!');
       }).catch(reject);
     });
   }
@@ -329,27 +371,27 @@ async function pageTopic(id, params) {
   actions.examStart = async () => {
     const hide = $('#hideText')?.checked;
     try { exam.stream = await openMic(); }
-    catch { return renderExamIntro('<p class="info err">Không mở được micro. Em bấm vào biểu tượng 🔒 trên thanh địa chỉ → cho phép Micro, rồi thử lại.</p>'); }
+    catch { return renderExamIntro('<p class="info err">Cannot open the microphone. Click the 🔒 icon in the address bar → allow Microphone, then try again.</p>'); }
     exam.running = true; exam.aborted = false;
     const blobs = [];
     try {
       for (let i = 0; i < steps.length; i++) {
         const step = steps[i];
         if (step.part === 'extra' && steps[i - 1]?.part === 'topic') {
-          $('#pane').innerHTML = stageHtml(i, { ...step, label: '🔔 Phần câu hỏi mở rộng', text: EXTRA_INTRO, points: null }, false);
-          status('🔊 Đang đọc…');
+          $('#pane').innerHTML = stageHtml(i, { ...step, label: '🔔 Extra questions', text: EXTRA_INTRO, points: null }, false);
+          status('🔊 Reading…');
           await playPrompt('extra', EXTRA_INTRO);
           if (exam.aborted) return;
         }
         $('#pane').innerHTML = stageHtml(i, step, hide);
-        status('🔊 Đang đọc câu hỏi… em nghe kĩ nhé');
+        status('🔊 Reading the question… listen carefully');
         const spoken = step.part === 'topic'
           ? `Question 4. ${step.text} You should talk about: ${step.points.join(' ')}`
           : `Question ${step.no}. ${step.text}`;
         await playPrompt(step.audioKey, spoken);
         if (exam.aborted) return;
         if (step.part === 'topic') { await waitPrep(60); if (exam.aborted) return; }
-        status('🔔 Chuẩn bị… trả lời sau tiếng tút thứ 3');
+        status('🔔 Get ready… answer after the 3rd beep');
         await beeps(3);
         if (exam.aborted) return;
         blobs.push(await recordAnswer(step));
@@ -357,29 +399,29 @@ async function pageTopic(id, params) {
       }
     } catch (err) {
       if (exam.aborted) return;
-      stopExam(); return renderExamIntro(`<p class="info err">${h(err.message || 'Có lỗi khi ghi âm.')}</p>`);
+      stopExam(); return renderExamIntro(`<p class="info err">${h(err.message || 'Recording error.')}</p>`);
     }
     exam.running = false;
     if (exam.stream) { exam.stream.getTracks().forEach(x => x.stop()); exam.stream = null; }
-    $('#pane').innerHTML = '<h3>🎧 Bài thi nói</h3><div class="loading"><span class="spin"></span> Em đã hoàn thành 6 câu. Đang ghép bài và chấm… (khoảng 20–60 giây)</div>';
+    $('#pane').innerHTML = '<h3>🎧 Speaking Test</h3><div class="loading"><span class="spin"></span> You have finished all 6 questions. Marking your test… (about 20–60 seconds)</div>';
     try {
       const merged = await mergeToWav(blobs);
       const ctx = { kind: 'exam', steps, marks: merged.marks };
       const result = await scoreSpeech({ ...merged, topic: t, settings, ctx });
       if (result.is_valid_answer === false) {
-        return renderExamIntro(`<p class="info err">⚠️ Chưa chấm được: ${h(result.invalid_reason_vi || 'Bài nói không hợp lệ.')} (Không tính lượt nộp.)</p>`);
+        return renderExamIntro(`<p class="info err">⚠️ Could not mark: ${h(result.invalid_reason_vi || 'Invalid answer.')} (This attempt is not counted.)</p>`);
       }
       await saveAndShow(result, merged.wav, 'exam', merged.marks);
-      $('#pane').innerHTML = `<h3>🎧 Bài thi nói</h3><p class="info ok">✅ Đã nộp và chấm xong! Điểm và nhận xét ở bên dưới.</p>
-        <p>🎧 Nghe lại bài làm của em:</p><audio controls src="${URL.createObjectURL(merged.wav)}"></audio>
-        <button class="btn" data-act="examAgain">🔁 Làm lại bài thi</button>`;
+      $('#pane').innerHTML = `<h3>🎧 Speaking Test</h3><p class="info ok">✅ Submitted and marked! Your score and feedback are below.</p>
+        <p>🎧 Listen to your answers:</p><audio controls src="${URL.createObjectURL(merged.wav)}"></audio>
+        <button class="btn" data-act="examAgain">🔁 Take the test again</button>`;
     } catch (err) {
-      renderExamIntro(`<p class="info err">${h(err.message)} Bài làm chưa được lưu, em làm lại nhé.</p>`);
+      renderExamIntro(`<p class="info err">${h(err.message)} Your test was not saved. Please try again.</p>`);
     }
   };
   actions.examNext = () => { exam.finish && exam.finish(); };
   actions.examSkipPrep = () => { exam.skip && exam.skip(); };
-  actions.examStop = () => { if (confirm('Dừng bài thi? Phần đã làm sẽ không được lưu.')) { stopExam(); renderExamIntro('<p class="info warn">Em đã dừng bài thi.</p>'); } };
+  actions.examStop = () => { if (confirm('Stop the test? Your answers will not be saved.')) { stopExam(); renderExamIntro('<p class="info warn">You stopped the test.</p>'); } };
   actions.examAgain = () => { $('#result').innerHTML = ''; renderExamIntro(); };
 
   // ======================= 📤 NỘP VIDEO / GHI ÂM SẴN =======================
@@ -387,19 +429,19 @@ async function pageTopic(id, params) {
   function renderUpload() {
     upFile = null;
     $('#pane').innerHTML = `
-      <h3>📤 Nộp video / file ghi âm sẵn</h3>
-      <p>Em quay video hoặc ghi âm sẵn bài nói ở nhà rồi nộp lên. Trong bài, em nên lần lượt:</p>
-      <ul class="rules"><li>Trả lời 3 câu khởi động</li><li>Nói theo chủ đề (câu 4)</li><li>Trả lời 2 câu hỏi mở rộng</li></ul>
+      <h3>📤 Submit a video / recording</h3>
+      <p>Record a video or audio of your speaking at home, then upload it. In your recording, you should:</p>
+      <ul class="rules"><li>Answer the 3 warm-up questions</li><li>Give your topic talk (Question 4)</li><li>Answer the 2 extra questions</li></ul>
       ${quotaHtml()}
-      <label class="upload">🎬 Chọn video hoặc file ghi âm (mp4, mov, mp3, m4a, wav… dài tối đa 12 phút)
+      <label class="upload">🎬 Choose a video or audio file (mp4, mov, mp3, m4a, wav… max 12 minutes)
         <input type="file" id="upf" accept="video/*,audio/*,.mp4,.mov,.m4a,.mp3,.wav,.ogg,.webm,.aac"></label>
       <div id="upPrev"></div>
-      <button class="btn primary wide" id="upGo" data-act="upSubmit" disabled>📤 Xác nhận nộp bài</button>
+      <button class="btn primary wide" id="upGo" data-act="upSubmit" disabled>📤 Submit</button>
       <div id="upSt"></div>`;
-    if (attemptsLeft() <= 0) { $('#upSt').innerHTML = '<p class="info err">Em đã dùng hết số lần nộp cho bài này.</p>'; }
+    if (attemptsLeft() <= 0) { $('#upSt').innerHTML = '<p class="info err">You have used all your attempts for this task.</p>'; }
     $('#upf').onchange = (e) => {
       const f = e.target.files[0]; if (!f) return;
-      if (f.size > 300 * 1024 * 1024) { toast('File quá lớn (tối đa 300 MB).', 'err'); e.target.value = ''; return; }
+      if (f.size > 300 * 1024 * 1024) { toast('File is too large (max 300 MB).', 'err'); e.target.value = ''; return; }
       upFile = f;
       const url = URL.createObjectURL(f);
       $('#upPrev').innerHTML = /^video\//.test(f.type) || /\.(mp4|mov|webm)$/i.test(f.name)
@@ -412,17 +454,17 @@ async function pageTopic(id, params) {
     if (!upFile) return;
     const btn = $('#upGo'); btn.disabled = true;
     const st = $('#upSt');
-    st.innerHTML = '<div class="loading"><span class="spin"></span> Đang tách tiếng từ video và chấm bài… (khoảng 20–60 giây)</div>';
+    st.innerHTML = '<div class="loading"><span class="spin"></span> Processing and marking your recording… (about 20–60 seconds)</div>';
     try {
       const conv = await toWav16k(upFile);
-      if (conv.duration > 725) throw new Error('Bài nói dài quá 12 phút. Em cắt ngắn lại nhé.');
+      if (conv.duration > 725) throw new Error('Your recording is longer than 12 minutes. Please make it shorter.');
       const result = await scoreSpeech({ ...conv, topic: t, settings, ctx: { kind: 'upload' } });
       if (result.is_valid_answer === false) {
-        st.innerHTML = `<p class="info err">⚠️ Chưa chấm được: ${h(result.invalid_reason_vi || 'Bài nói không hợp lệ.')} (Không tính lượt nộp.)</p>`;
+        st.innerHTML = `<p class="info err">⚠️ Could not mark: ${h(result.invalid_reason_vi || 'Invalid answer.')} (This attempt is not counted.)</p>`;
         btn.disabled = false; return;
       }
       await saveAndShow(result, conv.wav, 'upload');
-      st.innerHTML = '<p class="info ok">✅ Đã nộp bài thành công! Điểm và nhận xét ở bên dưới.</p>';
+      st.innerHTML = '<p class="info ok">✅ Submitted! Your score and feedback are below.</p>';
       btn.disabled = attemptsLeft() <= 0;
     } catch (err) {
       st.innerHTML = `<p class="info err">${h(err.message)}</p>`;
@@ -436,26 +478,26 @@ async function pageTopic(id, params) {
     aiAudio = null;
     const hist = getAI(s.code).filter(x => x.topicId === t.id).slice(0, 6);
     $('#pane').innerHTML = `
-      <h3>🤖 AI Speaking – tự luyện nói</h3>
-      <p class="info">Luyện thoải mái, không giới hạn số lần, <b>không vào sổ điểm</b> của cô. AI chấm <b>thang 10 theo chuẩn người bản ngữ</b>, chỉ ra lỗi, gợi ý cách cải thiện và đưa <b>bài nói mẫu có audio</b> để em nghe và luyện nói lại.</p>
+      <h3>🤖 AI Speaking – free practice</h3>
+      <p class="info">Practise as many times as you like – this is <b>not saved to the gradebook</b>. AI marks you <b>out of 10 by native-speaker standards</b>, points out mistakes, suggests improvements and gives you a <b>model answer with audio</b> to listen to and practise again.</p>
       <div id="aiScript">${shadowText ? scriptHtml() : ''}</div>
       <div class="recbox">
-        <button class="btn rec" id="aiRecBtn" data-act="aiRec">🎙️ ${shadowText ? 'Nói lại theo bài mẫu' : 'Bắt đầu ghi âm'}</button>
+        <button class="btn rec" id="aiRecBtn" data-act="aiRec">🎙️ ${shadowText ? 'Speak again with the model' : 'Start recording'}</button>
         <span class="timer" id="aiT">00:00</span>
       </div>
-      <div class="or">hoặc</div>
-      <label class="upload">📁 Tải file âm thanh / video lên
+      <div class="or">or</div>
+      <label class="upload">📁 Upload an audio / video file
         <input type="file" id="aiFile" accept="audio/*,video/*,.m4a,.mp3,.wav,.ogg,.webm,.aac,.mp4,.mov"></label>
       <div id="aiPrev"></div>
-      <button class="btn primary wide" id="aiGo" data-act="aiScore" disabled>✨ AI chấm & nhận xét (thang 10)</button>
+      <button class="btn primary wide" id="aiGo" data-act="aiScore" disabled>✨ AI marking & feedback (out of 10)</button>
       <div id="aiSt"></div>
-      ${hist.length ? `<h3>📈 Các lần luyện gần đây</h3><div class="hist-list">${hist.map(x => `<span class="pill ${x.total >= 7.5 ? 'ok' : ''}">${dt(x.at)} · <b>${fmt(x.total)}/10</b>${x.shadow ? ' · theo bài mẫu' : ''}</span>`).join('')}</div>` : ''}`;
-    $('#aiFile').onchange = (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 300 * 1024 * 1024) { toast('File quá lớn.', 'err'); return; } setAI(f, f.name); };
+      ${hist.length ? `<h3>📈 Recent practice</h3><div class="hist-list">${hist.map(x => `<span class="pill ${x.total >= 7.5 ? 'ok' : ''}">${dt(x.at)} · <b>${fmt(x.total)}/10</b>${x.shadow ? ' · with model' : ''}</span>`).join('')}</div>` : ''}`;
+    $('#aiFile').onchange = (e) => { const f = e.target.files[0]; if (!f) return; if (f.size > 300 * 1024 * 1024) { toast('File is too large.', 'err'); return; } setAI(f, f.name); };
   }
-  const scriptHtml = () => `<div class="script"><div class="row between"><b>📜 Bài mẫu – em nhìn và nói theo</b><button class="link" data-act="aiFree">✖ Thôi, nói tự do</button></div><p>${h(shadowText)}</p></div>`;
+  const scriptHtml = () => `<div class="script"><div class="row between"><b>📜 Model answer – read and speak along</b><button class="link" data-act="aiFree">✖ Speak freely instead</button></div><p>${h(shadowText)}</p></div>`;
   function setAI(blob, name) {
     aiAudio = { blob, name };
-    $('#aiPrev').innerHTML = `<p>🎧 Nghe lại (${h(name)}):</p><audio controls src="${URL.createObjectURL(blob)}"></audio>`;
+    $('#aiPrev').innerHTML = `<p>🎧 Listen again (${h(name)}):</p><audio controls src="${URL.createObjectURL(blob)}"></audio>`;
     $('#aiGo').disabled = false;
   }
   actions.aiRec = async () => {
@@ -465,12 +507,12 @@ async function pageTopic(id, params) {
         stopSpeaking();
         aiRec = new Recorder(sec => { $('#aiT') && ($('#aiT').textContent = mmss(sec)); if (sec >= 300) actions.aiRec(); });
         await aiRec.start();
-        btn.textContent = '⏹️ Dừng ghi âm'; btn.classList.add('on');
-      } catch (err) { aiRec = null; toast(err.message || 'Không mở được micro. Em cho phép trình duyệt dùng micro nhé.', 'err'); }
+        btn.textContent = '⏹️ Stop recording'; btn.classList.add('on');
+      } catch (err) { aiRec = null; toast(err.message || 'Cannot open the microphone. Please allow the browser to use it.', 'err'); }
     } else {
       const blob = await aiRec.stop(); aiRec = null;
-      btn.textContent = '🎙️ Ghi âm lại'; btn.classList.remove('on');
-      setAI(blob, 'bản ghi âm');
+      btn.textContent = '🎙️ Record again'; btn.classList.remove('on');
+      setAI(blob, 'your recording');
     }
   };
   actions.aiFree = () => { shadowText = ''; renderAI(); };
@@ -478,14 +520,14 @@ async function pageTopic(id, params) {
     if (!aiAudio) return;
     const btn = $('#aiGo'); btn.disabled = true;
     const st = $('#aiSt');
-    st.innerHTML = '<div class="loading"><span class="spin"></span> AI đang nghe và nhận xét… (khoảng 15–40 giây)</div>';
+    st.innerHTML = '<div class="loading"><span class="spin"></span> AI is listening and giving feedback… (about 15–40 seconds)</div>';
     try {
       const conv = await toWav16k(aiAudio.blob);
-      if (conv.duration > 305) throw new Error('Bài nói dài quá 5 phút. Em nói ngắn gọn hơn nhé.');
+      if (conv.duration > 305) throw new Error('Your speaking is longer than 5 minutes. Please keep it shorter.');
       const r = await scoreAISpeaking({ ...conv, topic: t, settings, shadowText });
-      if (r.is_valid_answer === false) { st.innerHTML = `<p class="info err">⚠️ Chưa chấm được: ${h(r.invalid_reason_vi || 'Bài nói không hợp lệ.')}</p>`; btn.disabled = false; return; }
+      if (r.is_valid_answer === false) { st.innerHTML = `<p class="info err">⚠️ Could not mark: ${h(r.invalid_reason_vi || 'Invalid answer.')}</p>`; btn.disabled = false; return; }
       addAI(s.code, { topicId: t.id, at: Date.now(), total: r.total_10, shadow: !!shadowText });
-      st.innerHTML = '<p class="info ok">Đã chấm xong. Kết quả, lỗi cần sửa và bài nói mẫu ở bên dưới.</p>';
+      st.innerHTML = '<p class="info ok">Done! Your score, mistakes to fix and model answer are below.</p>';
       btn.disabled = false;
       lastAI = r;
       $('#result').innerHTML = result10Html(r);
@@ -510,7 +552,7 @@ async function pageTopic(id, params) {
     shadowText = lastAI.model_speech;
     renderAI();
     $('#pane').scrollIntoView({ behavior: 'smooth' });
-    toast('Em nghe bài mẫu rồi bấm "Nói lại theo bài mẫu" để luyện nhé!', 'ok');
+    toast('Listen to the model, then click "Speak again with the model" to practise!', 'ok');
   };
 
   renderTab();
@@ -537,15 +579,15 @@ function result10Html(r) {
       ${r.better_phrases.map(p => `<tr><td class="bad">${h(p.instead_of)}</td><td class="good">${h(p.native)} <button class="chip sm" data-act="speak" data-arg="${h(p.native)}">🔊</button></td><td>${h(p.meaning_vi)}</td></tr>`).join('')}</tbody></table></div>` : ''}
     <h3>🚀 Hướng cải thiện cho em</h3><ol>${r.improvements.map(x => `<li>${h(x)}</li>`).join('')}</ol>
     <div class="model-box">
-      <h3>🎧 Bài speaking mẫu – nghe và luyện nói lại</h3>
+      <h3>🎧 Model answer – listen and practise again</h3>
       <div class="row">
-        <button class="btn primary" data-act="playModel">▶️ Nghe bài mẫu</button>
+        <button class="btn primary" data-act="playModel">▶️ Listen to the model</button>
         <button class="btn" data-act="stopModel">⏹️ Dừng</button>
         <label class="inline">Tốc độ <select id="mSpeed"><option value="0.7">Chậm</option><option value="0.9" selected>Vừa</option><option value="1">Bình thường</option></select></label>
       </div>
       <p class="model-text">${splitSentences(r.model_speech).map(x => `<span>${h(x)} </span>`).join('')}</p>
       <details><summary>🇻🇳 Bản dịch tiếng Việt</summary><p class="sample">${h(r.model_speech_vi)}</p></details>
-      <button class="btn primary wide" data-act="shadow">🎙️ Luyện nói lại theo bài mẫu</button>
+      <button class="btn primary wide" data-act="shadow">🎙️ Practise again with the model</button>
     </div>
     <details><summary>📝 Lời em đã nói (transcript)</summary><p class="sample">${h(r.transcript)}</p></details>
   </div>`;
@@ -849,6 +891,7 @@ async function pageStats() {
 // ================================================================== GIÁO VIÊN: CÀI ĐẶT
 async function pageSettings() {
   const s = await store.getSettings();
+  const me = getSession() || {};
   layout(`
   <h2 class="sec">⚙️ Cài đặt</h2>
   <section class="card">
@@ -863,6 +906,13 @@ async function pageSettings() {
     </form>
     <p class="muted">Trạng thái: ${s.geminiKey ? '✅ Đã có khoá – app chấm thật.' : '⚠️ Chưa có khoá – app trả kết quả mẫu.'} · Lưu dữ liệu: ${USE_FIREBASE ? 'Firebase (dùng chung)' : 'Chế độ thử (trên máy này)'}</p>
   </section>
+  ${USE_FIREBASE ? `<section class="card">
+    <h3>👩‍🏫 Giáo viên được vào app</h3>
+    <p class="muted">Giáo viên trong danh sách này vào trang Giáo viên bằng <b>email của mình</b>. Lần đầu, họ bấm <b>“Lần đầu vào app? Tạo mật khẩu”</b> và tự đặt mật khẩu 6 chữ số. Mọi giáo viên dùng chung lớp, học sinh và sổ điểm.</p>
+    <div id="tList"><div class="loading"><span class="spin"></span> Đang tải…</div></div>
+    ${me.admin ? `<form id="tf" class="filters"><label class="grow">Thêm email giáo viên<input name="email" type="email" required placeholder="tengv@gmail.com"></label><button class="btn primary">➕ Thêm giáo viên</button></form>`
+      : '<p class="muted">Chỉ giáo viên quản trị mới thêm / xoá được giáo viên.</p>'}
+  </section>` : ''}
   <section class="card">
     <h3>🔊 Audio câu hỏi</h3>
     <p class="muted">Mặc định máy tự đọc câu hỏi bằng giọng tiếng Anh của trình duyệt. Muốn dùng giọng thật, cô đặt file mp3 vào thư mục <code>public/audio/</code>, đặt tên theo mẫu <code>g6-01-q1.mp3</code> … <code>g6-01-q6.mp3</code> (lớp 6, Unit 1, câu 1–6) và <code>extra.mp3</code> cho câu “${h(EXTRA_INTRO)}”.</p>
@@ -878,6 +928,26 @@ async function pageSettings() {
     if (f.pin) patch.teacherPin = f.pin.value.trim() || '1234';
     await store.saveSettings(patch); toast('Đã lưu cài đặt.', 'ok'); pageSettings();
   };
+  if (USE_FIREBASE) {
+    const renderTeachers = async () => {
+      try {
+        const list = await store.listTeachers();
+        $('#tList').innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Email</th><th>Ghi chú</th>${me.admin ? '<th></th>' : ''}</tr></thead><tbody>
+          ${list.map(t => `<tr><td>${h(t.email)}</td><td>${t.fixed ? 'Cố định (file config.js)' : 'Thêm ' + dt(t.addedAt)}</td>${me.admin ? `<td>${t.fixed ? '' : `<button class="btn danger sm" data-act="delTeacher" data-arg="${h(t.email)}">Xoá</button>`}</td>` : ''}</tr>`).join('')}
+        </tbody></table></div>`;
+      } catch (err) { $('#tList').innerHTML = `<p class="info err">Không tải được danh sách: ${h(err.message)}</p>`; }
+    };
+    renderTeachers();
+    if ($('#tf')) $('#tf').onsubmit = async (e) => {
+      e.preventDefault();
+      try { await store.addTeacher(e.target.email.value); toast('Đã thêm ' + e.target.email.value.trim() + '.', 'ok'); e.target.reset(); renderTeachers(); }
+      catch (err) { toast(err.message, 'err'); }
+    };
+    actions.delTeacher = async (email) => {
+      if (!confirm('Xoá quyền giáo viên của ' + email + '?')) return;
+      try { await store.removeTeacher(email); toast('Đã xoá ' + email + '.', 'ok'); renderTeachers(); } catch (err) { toast(err.message, 'err'); }
+    };
+  }
   actions.testBeep = () => beeps(3);
   actions.seed = async () => { await seed(); toast('Đã tạo dữ liệu mẫu: lớp 9A1.', 'ok'); go('#/t/scores'); };
   actions.reset = async () => { if (confirm('Xoá toàn bộ lớp, học sinh, bài giao và bài nộp trên máy này?')) { await store.resetAll(); toast('Đã xoá.', 'ok'); pageSettings(); } };

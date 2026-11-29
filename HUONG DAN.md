@@ -18,10 +18,10 @@ Khoá là thông tin riêng của cô: không gửi cho ai, không đăng lên m
 
 ## 3. Cho cả trường dùng chung (Firebase)
 1. Vào **console.firebase.google.com** → **Add project** (tạo dự án, ví dụ `speakup-kienminh`).
-2. **Build → Authentication → Get started** → bật **Anonymous** và **Google**.
+2. **Build → Authentication → Get started** → bật **Anonymous**, **Email/Password** và **Google**.
 3. **Build → Firestore Database → Create database** (chọn vùng `asia-southeast1`).
 4. **Project settings → Your apps → Web (</>)** → đặt tên → copy đoạn `firebaseConfig`, dán vào file **`public/js/config.js`** (mục `FIREBASE_CONFIG`).
-5. Trong `public/js/config.js` sửa `TEACHER_EMAILS` thành email Google của cô; mở **`firestore.rules`** sửa email ở hàm `isTeacher()` cho giống.
+5. Trong `public/js/config.js` sửa `ADMIN_EMAILS` / `TEACHER_EMAILS`; mở **`firestore.rules`** sửa email ở hàm `isAdmin()` / `isTeacher()` cho giống.
 6. Mở thư mục app bằng **VS Code** → **Terminal → New Terminal**, gõ lần lượt:
    ```
    firebase login
@@ -53,5 +53,10 @@ Lưu file âm thanh lên mạng: cần bật **Storage** và gói **Blaze** (tr�
 - 48 Unit, câu hỏi thi nói, từ vựng: file **`public/js/topics.js`**.
 - Audio câu hỏi: mặc định máy tự đọc. Muốn dùng giọng thật, đặt file mp3 vào thư mục **`public/audio/`** theo tên `g6-01-q1.mp3` … `g6-01-q6.mp3` (lớp 6, Unit 1, câu 1–6) và `extra.mp3` cho câu "Now answer the extra questions.".
 - Thời gian tối đa từng phần: `EXAM_TIME` trong **`public/js/topics.js`**.
-- Tên trường, tên GV: file **`public/js/config.js`** (mục `APP_INFO`).
+- Tên trường, tên hiển thị (Tổ Ngoại ngữ): file **`public/js/config.js`** (mục `APP_INFO`).
+
+## 6. Thêm giáo viên khác
+- GV quản trị vào **Giáo viên → Cài đặt → Giáo viên được vào app** → nhập email → **Thêm giáo viên**.
+- Giáo viên mới mở link app → **Giáo viên** → bấm **“Lần đầu vào app? Tạo mật khẩu”** → nhập email của mình, tự đặt mật khẩu 6 chữ số.
+- Quên mật khẩu: nhập email → **Quên mật khẩu?** → mở thư Firebase gửi về để đặt lại.
 - Tiêu chí chấm: file **`public/js/scorer.js`** (mục `RUBRIC`).

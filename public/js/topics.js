@@ -379,8 +379,8 @@ export function topicById(id) { return TOPICS.find(t => t.id === id); }
 // Danh sách 6 câu của bài thi nói theo lượt
 export function examSteps(t) {
   const steps = [];
-  t.warmup.forEach((q, i) => steps.push({ no: i + 1, part: 'warmup', label: `Câu ${i + 1} · Khởi động`, text: q, max: EXAM_TIME.warmup, audioKey: `${t.id}-q${i + 1}` }));
-  steps.push({ no: 4, part: 'topic', label: 'Câu 4 · Nói theo chủ đề (Topic talk)', text: t.prompt, points: t.points, max: EXAM_TIME.topic, audioKey: `${t.id}-q4` });
-  t.extra.forEach((q, i) => steps.push({ no: 5 + i, part: 'extra', label: `Câu ${5 + i} · Câu hỏi mở rộng`, text: q, max: EXAM_TIME.extra, audioKey: `${t.id}-q${5 + i}` }));
+  t.warmup.forEach((q, i) => steps.push({ no: i + 1, part: 'warmup', label: `Question ${i + 1} · Warm-up`, text: q, max: EXAM_TIME.warmup, audioKey: `${t.id}-q${i + 1}` }));
+  steps.push({ no: 4, part: 'topic', label: 'Question 4 · Topic talk', text: t.prompt, points: t.points, max: EXAM_TIME.topic, audioKey: `${t.id}-q4` });
+  t.extra.forEach((q, i) => steps.push({ no: 5 + i, part: 'extra', label: `Question ${5 + i} · Extra question`, text: q, max: EXAM_TIME.extra, audioKey: `${t.id}-q${5 + i}` }));
   return steps;
 }

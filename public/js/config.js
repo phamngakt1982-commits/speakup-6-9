@@ -17,18 +17,21 @@ export const FIREBASE_CONFIG = {
   appId: "1:175223551694:web:ebb19b5d6339ddd622829f"
 };
 
-// Email Google của giáo viên được vào trang Giáo viên (khi dùng Firebase).
-// Phải trùng với email ghi trong file firestore.rules.
-export const TEACHER_EMAILS = ["phamngakt1982@gmail.com"];
+// Giáo viên QUẢN TRỊ: được thêm / xoá giáo viên khác trong mục Cài đặt.
+export const ADMIN_EMAILS = ["phamngakt1982@gmail.com"];
+
+// Giáo viên được vào trang Giáo viên (đăng nhập bằng email + mật khẩu 6 số tự đặt).
+// Giáo viên thêm sau trong mục Cài đặt KHÔNG cần ghi vào đây.
+// Phải trùng với danh sách email trong file firestore.rules (hàm isTeacher).
+export const TEACHER_EMAILS = ["phamngakt1982@gmail.com", "duongtoquyen@gmail.com"];
 
 // true = lưu cả file âm thanh lên Firebase Storage (cần gói Blaze).
 // false = chỉ lưu điểm, nhận xét và lời HS nói (miễn phí).
 export const SAVE_AUDIO_TO_CLOUD = false;
 
 export const APP_INFO = {
-  brand: "Ms Pro",
+  brand: "Tổ Ngoại ngữ",
   appName: "App Speaking",
   tagline: "Tiếng Anh Global Success 6–9",
-  schoolName: "Trường THCS Kiến Minh",
-  teacherName: "Phạm Thị Nga"
+  schoolName: "Trường THCS Kiến Minh"
 };
